@@ -4,6 +4,7 @@ import {
   HistoryRecord,
   HistoryRecordListQuery,
 } from '../../models/HistoryRecord';
+import { normalizeStoredLocale } from '../../utils/locale';
 
 export class HistoryRepository {
   private tableName = 'history_records';
@@ -48,7 +49,7 @@ export class HistoryRepository {
     }
 
     return {
-      items: (data || []) as HistoryRecord[],
+      items: (data || []).map((row) => decodeHistoryRow(row as HistoryRecord)),
       total: count || 0,
     };
   }
@@ -66,7 +67,7 @@ export class HistoryRepository {
       return null;
     }
 
-    return data as HistoryRecord;
+    return decodeHistoryRow(data as HistoryRecord);
   }
 
   async findByDedupeKey(userId: string, dedupeKey: string): Promise<HistoryRecord | null> {
@@ -82,7 +83,21 @@ export class HistoryRepository {
       return null;
     }
 
-    return data as HistoryRecord;
+    return decodeHistoryRow(data as HistoryRecord);
+  }
+
+  async findAnyByDedupeKey(userId: string, dedupeKey: string): Promise<HistoryRecord | null> {
+    const { data, error } = await supabase
+      .from(this.tableName)
+      .select('*')
+      .eq('user_id', userId)
+      .eq('dedupe_key', dedupeKey)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return decodeHistoryRow(data as HistoryRecord);
   }
 
   async create(userId: string, input: CreateHistoryRecordInput): Promise<HistoryRecord> {
@@ -97,6 +112,7 @@ export class HistoryRepository {
         subtitle: input.subtitle || null,
         summary: input.summary || null,
         source_date: input.source_date || null,
+        source_locale: input.source_locale ?? 'zh-Hans',
         payload: input.payload,
         thumbnail_key: input.thumbnail_key || null,
         occurred_at: input.occurred_at || new Date().toISOString(),
@@ -109,7 +125,7 @@ export class HistoryRepository {
       throw new Error(`创建历史记录失败: ${error.message}`);
     }
 
-    return data as HistoryRecord;
+    return decodeHistoryRow(data as HistoryRecord);
   }
 
   async setFavorite(userId: string, id: string, isFavorited: boolean): Promise<HistoryRecord> {
@@ -147,6 +163,13 @@ export class HistoryRepository {
       throw new Error(`删除历史记录失败: ${error.message}`);
     }
   }
+}
+
+function decodeHistoryRow(row: HistoryRecord): HistoryRecord {
+  return {
+    ...row,
+    source_locale: normalizeStoredLocale(row.source_locale ?? row.payload?.source_locale),
+  };
 }
 
 export const historyRepository = new HistoryRepository();

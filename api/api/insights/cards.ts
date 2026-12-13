@@ -3,7 +3,7 @@
  * GET /api/insights/cards?bazi_id=xxx
  *
  * 依据：simple.md §6
- * 返回：5个维度的轮播卡片（overall/career/love/health/study）
+ * 返回：4个维度的轮播卡片（overall/career/love/health）
  */
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { getCurrentUser } from '../../src/utils/auth';

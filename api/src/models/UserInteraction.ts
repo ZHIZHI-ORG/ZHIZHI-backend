@@ -3,7 +3,8 @@
  * 对应数据库表：user_interactions
  */
 
-export type InteractionCategory = 'career' | 'love' | 'health' | 'overall' | 'study';
+export const INTERACTION_CATEGORIES = ['career', 'love', 'health', 'overall'] as const;
+export type InteractionCategory = typeof INTERACTION_CATEGORIES[number];
 export type InteractionAction = 'expand_bullet' | 'view_scene' | 'view_card';
 
 export interface UserInteraction {

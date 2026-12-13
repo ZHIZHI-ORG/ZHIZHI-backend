@@ -16,7 +16,7 @@
  *  10. 验证 Token（中间件）— verifyToken()
  *
  * 技术选型（来自 simple.md §1.2）：
- *   - 验证码：Supabase Auth 内置 OTP（signInWithOtp / verifyOtp），无需第三方邮件服务
+ *   - 验证码：Supabase Auth OTP（signInWithOtp / verifyOtp），投递依赖项目邮件服务配置
  *   - 第三方登录：Supabase signInWithIdToken，直接验证 iOS SDK 返回的 identity_token
  *   - Token：Supabase 管理的 JWT，access_token（短效）+ refresh_token（长效）
  *
@@ -24,14 +24,21 @@
  *   Handler → authService → { supabase.auth, userRepository, inviteCodeService }
  */
 
-import { supabase, createServiceSupabaseClient, createUserSupabaseClient } from '../database/supabase';
+import {
+  supabase,
+  createServiceSupabaseClient,
+  createUserSupabaseClient,
+  fetchSupabaseAuth,
+} from '../database/supabase';
 import { userRepository } from '../database/repositories/UserRepository';
-import { getValidInviteCode, consumeInviteCode } from './inviteCodeService';
+import { getValidInviteCode } from './inviteCodeService';
 import { isInviteCodeRequired } from '../config/auth';
 import { validateEmail, validatePassword } from '../utils/validation';
-import { UnauthorizedError, ValidationError, NotFoundError } from '../utils/errors';
+import { AppError, ErrorCode, UnauthorizedError, ValidationError, NotFoundError, ServiceUnavailableError } from '../utils/errors';
 import { LoginResponse, RefreshTokenResponse, User } from '../models/User';
 import { InviteCode } from '../models/InviteCode';
+import { SupportedLocale, parseOptionalLocale } from '../utils/locale';
+import { DeleteAuthorization, rememberLoginAuthorization, revokeAccountAuthorizations } from './oauthGrantService';
 
 
 // ─────────────────────────────────────────────────────────────
@@ -41,6 +48,7 @@ import { InviteCode } from '../models/InviteCode';
 /** 发送验证码输入 */
 export interface SendCodeInput {
   email: string;
+  locale?: SupportedLocale;
 }
 
 /** 注册输入（simple.md §3.1：邮箱 → 发验证码 → 输入验证码+密码 → 注册） */
@@ -68,6 +76,7 @@ export interface CodeLoginInput {
 export interface SocialLoginInput {
   provider: 'apple' | 'google';
   social_token: string;       // 对应前端 socialToken（iOS SDK 返回的 identity_token）
+  authorization_code: string; // One-use provider code, redeemed and encrypted on the server.
   nonce?: string;             // Google Sign-In 生产环境 nonce 校验
   invitation_code?: string;   // 对应前端 invitationCode（邀请码门禁开启时新用户需要）
 }
@@ -106,14 +115,48 @@ async function resolveInviteCodeForRegistration(
     return null;
   }
 
+  return await getValidInviteCode(code);
+}
+
+function isSupabaseUpstreamUnavailable(error: unknown): boolean {
+  const candidate = error as { name?: string; message?: string; status?: number } | null | undefined;
+  const message = String(candidate?.message || '').toLowerCase();
+
+  return (
+    candidate?.name === 'AuthRetryableFetchError' ||
+    candidate?.status === 0 ||
+    message.includes('fetch failed') ||
+    message.includes('network') ||
+    message.includes('timeout') ||
+    message.includes('abort')
+  );
+}
+
+function throwIfAuthUpstreamUnavailable(error: unknown, operation: string): void {
+  if (!isSupabaseUpstreamUnavailable(error)) {
+    return;
+  }
+
+  const candidate = error as { name?: string; message?: string; status?: number };
+  console.error(`[认证] Supabase Auth 上游不可达 (${operation})`, {
+    name: candidate.name,
+    status: candidate.status,
+    message: candidate.message,
+  });
+  throw new ServiceUnavailableError('认证服务暂时不可用，请稍后重试');
+}
+
+async function readSupabaseAuthError(response: Response): Promise<string> {
   try {
-    return await getValidInviteCode(code);
+    const body = await response.json() as {
+      msg?: string;
+      message?: string;
+      error?: string;
+      error_description?: string;
+    };
+    return body.message || body.msg || body.error_description || body.error || response.statusText;
   } catch {
-    if (required) {
-      throw new ValidationError('邀请码无效或已失效');
-    }
-    console.warn('[注册] 已忽略无效邀请码（当前未强制要求邀请码）:', code);
-    return null;
+    return response.statusText;
   }
 }
 
@@ -129,18 +172,19 @@ async function resolveInviteCodeForRegistration(
  * 三个场景都复用同一个发送接口（POST /api/auth/send-code）。
  *
  * 技术实现：
- *   使用 Supabase Auth 的 signInWithOtp，会向指定邮箱发送 6 位数字验证码。
+ *   使用 Supabase Auth 的 signInWithOtp；验证码长度和邮件正文由项目 Auth 配置决定。
  *   shouldCreateUser: false — 不自动创建用户，只负责发码。
  *
  * @param input - { email }
  */
 export async function sendVerificationCode(input: SendCodeInput): Promise<void> {
   const { email } = input;
+  const locale = parseOptionalLocale(input.locale);
   const authClient = createServiceSupabaseClient();
 
   // 邮箱格式校验（validateEmail 返回 boolean，这里统一处理）
   if (!validateEmail(email)) {
-    throw new ValidationError('邮箱格式不正确');
+    throw new ValidationError(locale === 'en' ? 'Invalid email format.' : '邮箱格式不正确');
   }
 
   // 调用 Supabase Auth 发送 OTP
@@ -151,13 +195,19 @@ export async function sendVerificationCode(input: SendCodeInput): Promise<void> 
       // 业务层的控制（邀请码验证、用户是否已注册）在 register / login 接口中完成
       // 设为 false 会在某些 Supabase 配置下触发 "Signups not allowed for otp" 错误
       shouldCreateUser: true,
+      ...(locale === 'en' ? { data: { locale: 'en' } } : {}),
     },
   });
 
   if (error) {
+    throwIfAuthUpstreamUnavailable(error, 'send-code');
     // 最常见的错误：60 秒内重复发送被限流
     if (error.message.toLowerCase().includes('rate limit')) {
-      throw new ValidationError('发送过于频繁，请 60 秒后再试');
+      throw new ValidationError(
+        locale === 'en'
+          ? 'Too many requests. Please wait 60 seconds and try again.'
+          : '发送过于频繁，请 60 秒后再试',
+      );
     }
     throw new Error(`验证码发送失败: ${error.message}`);
   }
@@ -177,10 +227,11 @@ export async function sendVerificationCode(input: SendCodeInput): Promise<void> 
  *
  * 后端处理顺序：
  *   1. 按 INVITE_CODE_REQUIRED 判断是否强制校验邀请码
- *   2. 用验证码 + 邮箱向 Supabase 完成注册（verifyOtp 同时创建 auth 用户）
- *   3. 在业务 users 表创建用户记录
- *   4. 有有效邀请码时消耗邀请码（写使用记录 + 自增次数）
- *   5. 返回 token
+ *   2. 用验证码 + 邮箱向 Supabase 验证身份（可能是已有 Auth 用户）
+ *   3. 检查已有账号并原子创建业务用户
+ *   4. 用 OTP 返回的用户 session 设置密码
+ *   5. 邀请记录与业务用户在同一个数据库事务中创建
+ *   6. 返回 token
  *
  * @param input - { email, password, verification_code, invitation_code?, display_name? }
  * @returns LoginResponse - { user, access_token, refresh_token }
@@ -211,39 +262,26 @@ export async function registerUser(input: RegisterInput): Promise<LoginResponse>
   });
 
   if (otpError || !authData.user || !authData.session) {
+    if (otpError) {
+      throwIfAuthUpstreamUnavailable(otpError, 'register-verify-otp');
+    }
     throw new ValidationError('验证码错误或已过期，请重新获取');
   }
 
-  // 4. 在业务 users 表创建记录
-  let user;
-  try {
-    user = await userRepository.create({
-      id: authData.user.id,
-      email,
-      display_name,
-    });
-  } catch (dbError) {
-    // users 表创建失败：清理已创建的 auth 用户，保证数据一致性
-    await supabase.auth.admin.deleteUser(authData.user.id);
-    throw new Error(`注册失败，请稍后重试: ${dbError instanceof Error ? dbError.message : ''}`);
+  // OTP may authenticate an existing account. Reserve the business row before
+  // changing its password; a concurrent insert must lose without side effects.
+  if (await userRepository.findById(authData.user.id)) {
+    throw new AppError('账号已存在，请登录；未设置或忘记密码时，可用验证码登录或重置密码', ErrorCode.DUPLICATE_EMAIL, 409);
+  }
+  const user = await userRepository.create({
+    id: authData.user.id, email, display_name, is_email_verified: true, invite_code_id: inviteCode?.id,
+  });
+  const { error: passwordError } = await authClient.auth.updateUser({ password });
+  if (passwordError) {
+    throw new ServiceUnavailableError('密码设置暂时失败，请使用验证码登录后重置密码');
   }
 
-  // 5. 消耗邀请码（写关系记录 + 次数自增）
-  //    邀请关系是增长追溯的核心账本，失败时回滚新账号，避免“注册成功但查不到邀请人”。
-  if (inviteCode) {
-    try {
-      await consumeInviteCode(inviteCode, user.id);
-    } catch (e) {
-      console.error('[注册] 邀请码消耗失败，回滚新账号:', e);
-      await userRepository.hardDeleteById(user.id).catch((cleanupError) => {
-        console.error('[注册] 回滚 users 记录失败:', cleanupError);
-      });
-      await supabase.auth.admin.deleteUser(authData.user.id);
-      throw new Error('注册失败：邀请码使用记录写入失败，请稍后重试');
-    }
-  }
-
-  // 6. 返回用户信息 + Token
+  // 7. 返回用户信息 + Token
   return {
     user: userRepository.toProfile(user),
     access_token: authData.session.access_token,
@@ -279,6 +317,9 @@ export async function loginWithPassword(input: PasswordLoginInput): Promise<Logi
   });
 
   if (error || !authData.user || !authData.session) {
+    if (error) {
+      throwIfAuthUpstreamUnavailable(error, 'password-login');
+    }
     // 不区分"邮箱不存在"和"密码错误"，统一返回模糊提示（安全最佳实践）
     throw new UnauthorizedError('邮箱或密码错误');
   }
@@ -333,6 +374,9 @@ export async function loginWithCode(input: CodeLoginInput): Promise<LoginRespons
   });
 
   if (error || !authData.user || !authData.session) {
+    if (error) {
+      throwIfAuthUpstreamUnavailable(error, 'code-login');
+    }
     throw new ValidationError('验证码错误或已过期，请重新获取');
   }
 
@@ -393,13 +437,19 @@ export async function socialLogin(input: SocialLoginInput): Promise<SocialLoginR
   });
 
   if (authError || !authData.user || !authData.session) {
+    if (authError) {
+      throwIfAuthUpstreamUnavailable(authError, 'social-login');
+    }
     throw new UnauthorizedError(`第三方登录失败: ${authError?.message || '无效的 token'}`);
   }
+
+  await rememberLoginAuthorization(authData.user, provider, input.authorization_code);
 
   // 检查业务 users 表中是否已有此用户
   const existingUser = await userRepository.findById(authData.user.id);
 
   if (existingUser) {
+    if (!existingUser.is_active) throw new UnauthorizedError('账号已被禁用，请联系客服');
     // 情况 A：已有账号，直接登录
     await userRepository.updateLastLogin(existingUser.id);
     return {
@@ -433,24 +483,24 @@ export async function socialLogin(input: SocialLoginInput): Promise<SocialLoginR
 
   let newUser;
   try {
-    newUser = await userRepository.create({ id: authData.user.id, email, display_name });
+    newUser = await userRepository.create({
+      id: authData.user.id,
+      email,
+      display_name,
+      is_email_verified: true,
+      invite_code_id: inviteCode?.id,
+    });
   } catch (dbError) {
-    await supabase.auth.admin.deleteUser(authData.user.id);
-    throw new Error(`第三方注册失败: ${dbError instanceof Error ? dbError.message : ''}`);
+    if (!(dbError instanceof AppError) || dbError.code !== ErrorCode.DUPLICATE_EMAIL) throw dbError;
+    newUser = await userRepository.findById(authData.user.id);
+    if (!newUser) throw dbError;
+    if (!newUser.is_active) throw new UnauthorizedError('账号已被禁用，请联系客服');
+    return { status: 'ok', data: {
+      user: userRepository.toProfile(newUser), access_token: authData.session.access_token,
+      refresh_token: authData.session.refresh_token,
+    } };
   }
 
-  if (inviteCode) {
-    try {
-      await consumeInviteCode(inviteCode, newUser.id);
-    } catch (e) {
-      console.error('[社交登录] 邀请码消耗失败，回滚新账号:', e);
-      await userRepository.hardDeleteById(newUser.id).catch((cleanupError) => {
-        console.error('[社交登录] 回滚 users 记录失败:', cleanupError);
-      });
-      await supabase.auth.admin.deleteUser(authData.user.id);
-      throw new Error('第三方注册失败：邀请码使用记录写入失败，请稍后重试');
-    }
-  }
 
   return {
     status: 'ok',
@@ -494,16 +544,19 @@ export async function resetPassword(input: ResetPasswordInput): Promise<void> {
   });
 
   if (otpError || !otpData.session) {
+    if (otpError) {
+      throwIfAuthUpstreamUnavailable(otpError, 'reset-password-verify-otp');
+    }
     throw new ValidationError('验证码错误或已过期');
   }
 
-  // 用用户自己的 session 更新密码（而非 service role，保证安全边界）
-  const userClient = createUserSupabaseClient(otpData.session.access_token);
-  const { error: updateError } = await userClient.auth.updateUser({
+  // 复用刚完成 OTP 验证的客户端；该客户端已持有用户 session。
+  const { error: updateError } = await authClient.auth.updateUser({
     password: new_password,
   });
 
   if (updateError) {
+    throwIfAuthUpstreamUnavailable(updateError, 'reset-password-update-user');
     throw new Error(`密码更新失败: ${updateError.message}`);
   }
 }
@@ -524,18 +577,46 @@ export async function resetPassword(input: ResetPasswordInput): Promise<void> {
  * @returns RefreshTokenResponse - { access_token, refresh_token }
  */
 export async function refreshAccessToken(input: RefreshTokenInput): Promise<RefreshTokenResponse> {
-  const authClient = createServiceSupabaseClient();
-  const { data, error } = await authClient.auth.refreshSession({
-    refresh_token: input.refresh_token,
-  });
+  let response: Response;
 
-  if (error || !data.session) {
+  try {
+    response = await fetchSupabaseAuth('/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json;charset=UTF-8',
+      },
+      body: JSON.stringify({ refresh_token: input.refresh_token }),
+    });
+  } catch (error) {
+    console.error('[认证] Supabase Auth 上游不可达 (refresh-token)', error);
+    throw new ServiceUnavailableError('认证服务暂时不可用，请稍后重试');
+  }
+
+  if (response.status >= 500) {
+    const message = await readSupabaseAuthError(response);
+    console.error('[认证] Supabase Auth 刷新 Token 返回上游错误', {
+      status: response.status,
+      message,
+    });
+    throw new ServiceUnavailableError('认证服务暂时不可用，请稍后重试');
+  }
+
+  if (!response.ok) {
+    throw new UnauthorizedError('登录状态已过期，请重新登录');
+  }
+
+  const data = await response.json() as {
+    access_token?: string;
+    refresh_token?: string;
+  };
+
+  if (!data.access_token || !data.refresh_token) {
     throw new UnauthorizedError('登录状态已过期，请重新登录');
   }
 
   return {
-    access_token: data.session.access_token,
-    refresh_token: data.session.refresh_token,
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
   };
 }
 
@@ -555,7 +636,7 @@ export async function refreshAccessToken(input: RefreshTokenInput): Promise<Refr
 export async function logoutUser(accessToken: string): Promise<void> {
   // 用用户自己的 client 调用 signOut，确保撤销的是该用户的 session
   const userClient = createUserSupabaseClient(accessToken);
-  const { error } = await userClient.auth.signOut();
+  const { error } = await userClient.auth.signOut({ scope: 'local' });
 
   if (error) {
     // token 已过期时 signOut 也会报错，此情况对前端无影响（前端清除本地 token 即可）
@@ -573,25 +654,19 @@ export async function logoutUser(accessToken: string): Promise<void> {
  *
  * Apple App Store 审核要求：必须提供彻底删除账号和数据的入口。
  *
- * 实现策略：
- *   - users 业务表：软删除（打 deleted_at 时间戳），保留数据用于合规审计
- *   - auth.users 认证表：硬删除，用户无法再次用此邮箱登录
+ * 实现策略：删除 auth.users；数据库外键从 users 开始级联删除用户数据。
  *
  * @param userId - 当前用户 ID（从 JWT 中解析）
  */
-export async function deleteAccount(userId: string): Promise<void> {
-  // Step 1: 软删除业务表记录（保留数据）
-  const deleted = await userRepository.softDelete(userId);
-  if (!deleted) {
-    throw new Error('账号注销失败，请稍后重试');
-  }
-
-  // Step 2: 删除 Supabase Auth 用户（使用 service role admin 权限）
-  const { error } = await supabase.auth.admin.deleteUser(userId);
-  if (error) {
-    // auth 删除失败：users 表已软删，用户实际已无法登录
-    // 记录错误，由管理员定期清理孤立的 auth 用户
-    console.error(`[注销] 删除 Auth 用户失败（userId: ${userId}）:`, error.message);
+export async function deleteAccount(userId: string, authorization?: DeleteAuthorization): Promise<void> {
+  await revokeAccountAuthorizations(userId, authorization);
+  const { data: deleted, error } = await supabase.rpc('delete_user_account_v1', {
+    p_user_id: userId,
+  });
+  if (error || deleted !== true) {
+    throw new ServiceUnavailableError('账号注销暂时失败，请稍后重试', {
+      cause: error ? 'ACCOUNT_DELETE_RPC_FAILED' : 'ACCOUNT_DELETE_TARGET_NOT_FOUND',
+    });
   }
 }
 
@@ -615,6 +690,9 @@ export async function verifyToken(token: string): Promise<User> {
   const { data, error } = await supabase.auth.getUser(token);
 
   if (error || !data.user) {
+    if (error) {
+      throwIfAuthUpstreamUnavailable(error, 'verify-token');
+    }
     throw new UnauthorizedError('无效的访问令牌，请重新登录');
   }
 

@@ -7,7 +7,6 @@ export type QuestionCategory =
   | 'wealth'        // 财运投资
   | 'health'        // 健康养生
   | 'relationship'  // 感情婚姻
-  | 'study'         // 学习进修
   | 'daily_life'    // 日常生活
   | 'food'          // 饮食建议
   | 'travel'        // 出行方位

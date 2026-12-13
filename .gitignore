@@ -9,6 +9,9 @@ node_modules/
 # Vercel
 .vercel/
 
+# Supabase CLI 本地项目绑定缓存
+supabase/.temp/
+
 # 编译产物
 dist/
 build/
@@ -25,3 +28,6 @@ unpackage/
 
 # 对话记录导出文件（本地工具产物，不提交）
 对话记录-*.md
+
+# Local diagnostics and raw API responses
+/tmp/

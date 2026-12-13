@@ -11,7 +11,7 @@ const requiredVars = [
 ];
 
 const optionalVars = [
-  'GEMINI_API_KEY',
+  'OPENROUTER_API_KEY',
 ];
 
 function readEnvFile(filePath) {
@@ -73,7 +73,7 @@ if (missingOptional.length === 0) {
 } else {
   console.log('\nOptional configuration: PARTIAL');
   for (const key of missingOptional) {
-    console.log(`- ${key} (fortune / insights will use sample fallback data)`);
+    console.log(`- ${key} (AI generation is unavailable until configured)`);
   }
 }
 

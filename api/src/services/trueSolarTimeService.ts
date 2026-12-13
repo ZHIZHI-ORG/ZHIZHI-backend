@@ -15,6 +15,8 @@
  *   纬度当前不参与真太阳时分钟修正，但作为地点事实保存，便于校验和后续扩展。
  */
 
+import { ValidationError } from '../utils/errors';
+
 export interface BirthTimeForSolarCorrection {
   year: number;
   month: number;
@@ -61,6 +63,15 @@ export function normalizeBirthTimeForBazi(input: BirthTimeForSolarCorrection): T
     timezone,
   };
 
+  const timezoneOffsetHours = getTimezoneOffsetHours(
+    timezone,
+    input.year,
+    input.month,
+    input.day,
+    input.hour,
+    input.minute,
+  );
+
   if (input.longitude === undefined || input.latitude === undefined) {
     return {
       timeBasis: 'standard_time',
@@ -73,8 +84,8 @@ export function normalizeBirthTimeForBazi(input: BirthTimeForSolarCorrection): T
         minute: input.minute,
       },
       timezone,
-      timezoneOffsetHours: getTimezoneOffsetHours(timezone, input.year, input.month, input.day),
-      standardMeridian: getTimezoneOffsetHours(timezone, input.year, input.month, input.day) * 15,
+      timezoneOffsetHours,
+      standardMeridian: timezoneOffsetHours * 15,
       equationOfTimeMinutes: 0,
       longitudeCorrectionMinutes: 0,
       correctionMinutes: 0,
@@ -83,7 +94,6 @@ export function normalizeBirthTimeForBazi(input: BirthTimeForSolarCorrection): T
     };
   }
 
-  const timezoneOffsetHours = getTimezoneOffsetHours(timezone, input.year, input.month, input.day);
   const standardMeridian = timezoneOffsetHours * 15;
   const equationOfTimeMinutes = calculateEquationOfTimeMinutes(input.year, input.month, input.day);
   const longitudeCorrectionMinutes = 4 * (input.longitude - standardMeridian);
@@ -138,22 +148,66 @@ function addMinutesToLocalBirthTime(input: BirthTimeForSolarCorrection, minutes:
   };
 }
 
-function getTimezoneOffsetHours(timezone: string, year: number, month: number, day: number): number {
-  const date = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    timeZoneName: 'shortOffset',
-    hour: '2-digit',
-  });
-  const timeZonePart = formatter.formatToParts(date).find((part) => part.type === 'timeZoneName')?.value;
-  const match = timeZonePart?.match(/^GMT([+-])(\d{1,2})(?::(\d{2}))?$/);
-  if (!match) {
-    return 8;
+function zonedWallClockUtcMs(instantMs: number, formatter: Intl.DateTimeFormat): number {
+  const parts = formatter.formatToParts(new Date(instantMs));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return Date.UTC(
+    Number(values.year),
+    Number(values.month) - 1,
+    Number(values.day),
+    Number(values.hour),
+    Number(values.minute),
+    Number(values.second),
+  );
+}
+
+function getTimezoneOffsetHours(
+  timezone: string,
+  year: number,
+  month: number,
+  day: number,
+  hour: number = 12,
+  minute: number = 0,
+): number {
+  const normalizedTimezone = typeof timezone === 'string' ? timezone.trim() : '';
+  if (!normalizedTimezone) {
+    throw new ValidationError('timezone 必须是有效的 IANA 时区', {
+      cause: 'INVALID_TIMEZONE',
+      retryable: false,
+    });
   }
-  const sign = match[1] === '-' ? -1 : 1;
-  const hours = Number(match[2]);
-  const minutes = Number(match[3] || 0);
-  return sign * (hours + minutes / 60);
+
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: normalizedTimezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    throw new ValidationError('timezone 必须是有效的 IANA 时区', {
+      cause: 'INVALID_TIMEZONE',
+      retryable: false,
+    });
+  }
+
+  const targetWallUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let candidateInstantMs = targetWallUtcMs;
+  for (let iteration = 0; iteration < 4; iteration += 1) {
+    const observedWallUtcMs = zonedWallClockUtcMs(candidateInstantMs, formatter);
+    const deltaMs = targetWallUtcMs - observedWallUtcMs;
+    if (deltaMs === 0) break;
+    candidateInstantMs += deltaMs;
+  }
+
+  const finalObservedWallUtcMs = zonedWallClockUtcMs(candidateInstantMs, formatter);
+  const offsetMinutes = Math.round((finalObservedWallUtcMs - candidateInstantMs) / 60_000);
+  return offsetMinutes / 60;
 }
 
 function isLeapYear(year: number): boolean {

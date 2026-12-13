@@ -3,11 +3,25 @@
  * 对应数据库表：bazi_profiles
  */
 import { supabase } from '../supabase';
+import { ServiceUnavailableError, ValidationError } from '../../utils/errors';
 import {
   BaziProfile,
   UpdateBaziProfileInput,
   BaziProfileListQuery,
 } from '../../models/BaziProfile';
+
+// Lists need the profile fields, not the complete century-long chart.
+const PROFILE_LIST_COLUMNS = [
+  'id', 'owner_user_id', 'is_owner', 'name', 'relation_to_owner', 'gender',
+  'birth_year', 'birth_month', 'birth_day', 'birth_hour', 'birth_minute',
+  'is_lunar', 'birth_timezone', 'birth_country', 'birth_region',
+  'birth_latitude', 'birth_longitude', 'time_basis', 'true_solar_time',
+  'true_solar_correction_minutes', 'calculation_metadata', 'mbti',
+  'daily_fortune_context', 'notes', 'bazi_year_stem', 'bazi_year_branch',
+  'bazi_month_stem', 'bazi_month_branch', 'bazi_day_stem', 'bazi_day_branch',
+  'bazi_hour_stem', 'bazi_hour_branch', 'wuxing_analysis', 'day_master',
+  'day_master_element', 'created_at', 'updated_at', 'deleted_at',
+].join(',');
 
 export class BaziProfileRepository {
   private tableName = 'bazi_profiles';
@@ -23,14 +37,37 @@ export class BaziProfileRepository {
       .select('*')
       .eq('id', id)
       .is('deleted_at', null)
-      .single();
+      .maybeSingle();
 
     if (error) {
-      console.error('查询八字档案失败:', error);
-      return null;
+      if (error.code === '22P02') throw new ValidationError('档案 ID 格式不正确');
+      throw new ServiceUnavailableError('八字档案暂时无法读取，请稍后重试');
     }
 
     return data as BaziProfile;
+  }
+
+  /**
+   * 按所有者读取单个有效档案。
+   *
+   * 与旧 findById 不同，这个方法不会把数据库故障伪装成「不存在」，
+   * 供需要 fail-closed 的 V2 日运链路使用。
+   */
+  async findOwnedById(ownerUserId: string, id: string): Promise<BaziProfile | null> {
+    const { data, error } = await supabase
+      .from(this.tableName)
+      .select('*')
+      .eq('id', id)
+      .eq('owner_user_id', ownerUserId)
+      .is('deleted_at', null)
+      .maybeSingle();
+
+    if (error) {
+      if (error.code === '22P02') throw new ValidationError('档案 ID 格式不正确');
+      throw new ServiceUnavailableError('八字档案暂时无法读取，请稍后重试');
+    }
+
+    return data ? data as BaziProfile : null;
   }
 
   /**
@@ -45,7 +82,7 @@ export class BaziProfileRepository {
   ): Promise<{ items: BaziProfile[]; total: number }> {
     let queryBuilder = supabase
       .from(this.tableName)
-      .select('*', { count: 'exact' })
+      .select(PROFILE_LIST_COLUMNS, { count: 'exact' })
       .eq('owner_user_id', ownerUserId)
       .is('deleted_at', null);
 
@@ -70,7 +107,7 @@ export class BaziProfileRepository {
 
     queryBuilder = queryBuilder.range(from, to);
 
-    const { data, error, count } = await queryBuilder;
+    const { data, error, count } = await queryBuilder.returns<BaziProfile[]>();
 
     if (error) {
       throw new Error(`查询八字档案列表失败: ${error.message}`);
@@ -118,6 +155,7 @@ export class BaziProfileRepository {
         true_solar_correction_minutes: input.true_solar_correction_minutes ?? null,
         calculation_metadata: input.calculation_metadata || null,
         mbti: input.mbti || null,
+        daily_fortune_context: input.daily_fortune_context || {},
 
         // 备注
         notes: input.notes || null,

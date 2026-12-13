@@ -7,13 +7,14 @@
  *
  * iOS 端流程：
  *   1. 用户点击「Sign in with Apple」或「Sign in with Google」
- *   2. iOS SDK 完成 OAuth 流程，返回 identity_token（JWT 格式）
- *   3. 前端以 socialToken 字段发给本接口
+ *   2. iOS SDK 返回 identity_token 和一次性 authorization code
+ *   3. 验证身份后兑换并加密保存 refresh token，供账号注销时撤销授权
  *
  * 请求体：
  * {
  *   provider: "apple" | "google"  // 第三方平台
  *   socialToken: string            // iOS SDK 返回的 identity_token
+ *   authorizationCode: string      // Apple authorizationCode / Google serverAuthCode
  *   nonce?: string                 // Google 登录生产校验用的一次性随机码
  *   invitationCode?: string        // 邀请码（邀请码门禁开启时新用户需要）
  * }
@@ -37,14 +38,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const {
       provider,
       socialToken,     // 前端 camelCase，对应 simple.md §3.2 socialToken 字段
+      authorizationCode,
       nonce,           // Google Sign-In 生产环境 nonce 校验
       invitationCode,  // 前端 camelCase（可选）
     } = req.body ?? {};
 
-    if (!provider || !socialToken) {
+    if (!provider || typeof socialToken !== 'string' || !socialToken.trim()
+      || typeof authorizationCode !== 'string' || !authorizationCode.trim()) {
       return res.status(400).json({
         success: false,
-        error: { code: 'MISSING_FIELD', message: '缺少必填字段：provider、socialToken' },
+        error: { code: 'MISSING_FIELD', message: '缺少必填字段：provider、socialToken、authorizationCode' },
       });
     }
 
@@ -55,18 +58,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    if (provider === 'google' && (!nonce || typeof nonce !== 'string')) {
+    if (provider === 'google' && (!nonce || typeof nonce !== 'string' || !nonce.trim())) {
       return res.status(400).json({
         success: false,
         error: { code: 'MISSING_FIELD', message: 'Google 登录缺少必填字段：nonce' },
       });
     }
 
+    const normalizedNonce = typeof nonce === 'string' && nonce.trim() ? nonce.trim() : undefined;
+
     // 调用 service 层，返回 SocialLoginResponse（两种 status）
     const result = await socialLogin({
       provider,
       social_token: socialToken,          // camelCase → snake_case
-      nonce,
+      authorization_code: authorizationCode,
+      nonce: normalizedNonce,
       invitation_code: invitationCode,    // camelCase → snake_case（可 undefined）
     });
 
