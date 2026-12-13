@@ -7,7 +7,8 @@
  *   业务逻辑（如"是否有效"的判断）统一放在 inviteCodeService 中。
  */
 import { supabase } from '../supabase';
-import { InviteCode, InviteUsage } from '../../models/InviteCode';
+import { InviteCode, InviteUsage, ReferralRewardStatus } from '../../models/InviteCode';
+import { AppError, ErrorCode, ServiceUnavailableError, ValidationError } from '../../utils/errors';
 
 export class InviteCodeRepository {
   private codesTable = 'invite_codes';
@@ -81,84 +82,45 @@ export class InviteCodeRepository {
   }
 
   /**
-   * 将邀请码的已使用次数 +1
-   * 在用户成功注册并关联邀请码后调用
-   *
-   * @param codeId - invite_codes.id
-   */
-  async incrementUsedCount(codeId: string): Promise<void> {
-    const { error } = await supabase.rpc('increment_invite_code_used_count', {
-      code_id: codeId,
-    });
-
-    // 降级方案：如果 RPC 函数不存在，改用普通更新
-    // （RPC 可以做原子性自增，避免并发问题）
-    if (error) {
-      console.warn('RPC 自增失败，降级为普通更新:', error.message);
-      const { data: current, error: readError } = await supabase
-        .from(this.codesTable)
-        .select('used_count')
-        .eq('id', codeId)
-        .single();
-
-      if (readError || !current) {
-        throw new Error(`读取邀请码使用次数失败: ${readError?.message || 'not found'}`);
-      }
-
-      const { error: updateError } = await supabase
-        .from(this.codesTable)
-        .update({ used_count: (current.used_count || 0) + 1 })
-        .eq('id', codeId);
-
-      if (updateError) {
-        throw new Error(`更新邀请码使用次数失败: ${updateError.message}`);
-      }
-    }
-  }
-
-  // ─────────────────────────────────────────────
-  // invite_usages 表操作
-  // ─────────────────────────────────────────────
-
-  /**
-   * 创建邀请使用记录
-   * 在用户注册成功后调用，记录"谁用了哪张码"
-   *
-   * @param codeId  - invite_codes.id
-   * @param userId  - 注册成功的 user.id
-   * @returns InviteUsage
-   */
-  async createUsage(codeId: string, userId: string): Promise<InviteUsage> {
-    const { data, error } = await supabase
-      .from(this.usagesTable)
-      .insert({
-        invite_code_id: codeId,
-        used_by_user_id: userId,
-      })
-      .select()
-      .single();
-
-    if (error) {
-      throw new Error(`记录邀请使用关系失败: ${error.message}`);
-    }
-
-    return data as InviteUsage;
-  }
-
-  /**
    * 查询某用户是否已有邀请记录（防止重复关联）
    *
    * @param userId - user.id
    * @returns boolean
    */
   async hasUsageByUser(userId: string): Promise<boolean> {
-    const { data } = await supabase
-      .from(this.usagesTable)
-      .select('id')
-      .eq('used_by_user_id', userId)
-      .single();
+    const usage = await this.findUsageByUser(userId);
+    return !!usage;
+  }
 
-    return !!data;
+  /**
+   * 查询某用户的被邀请记录（含邀请码元数据）
+   */
+  async findUsageByUser(userId: string): Promise<InviteUsage | null> {
+    const { data, error } = await supabase
+      .from(this.usagesTable)
+      .select('*')
+      .eq('used_by_user_id', userId)
+      .maybeSingle();
+
+    if (error || !data) {
+      return null;
+    }
+
+    return data as InviteUsage;
+  }
+
+  async findById(id: string): Promise<InviteCode | null> {
+    const { data, error } = await supabase
+      .from(this.codesTable)
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error || !data) {
+      return null;
+    }
+
+    return data as InviteCode;
   }
 
   /**
@@ -220,12 +182,12 @@ export class InviteCodeRepository {
       .insert({
         code,
         created_by: userId,
-        max_uses: 5,
+        max_uses: 2,
         is_active: true,
         expires_at: periodEnd,
         period_start: periodStart,
         period_end: periodEnd,
-        note: '用户生成的好友邀请码，每周5次',
+        note: '用户生成的好友邀请码，每周2次',
       })
       .select()
       .single();
@@ -235,6 +197,70 @@ export class InviteCodeRepository {
     }
 
     return data as InviteCode;
+  }
+
+  async redeemFriendInviteCode(userId: string, code: string): Promise<{
+    redeemed: boolean;
+    usage_id: string;
+    invite_code: string;
+    inviter_user_id: string;
+    reward_status: ReferralRewardStatus;
+    inviter_reward_points: number;
+    invitee_reward_points: number;
+    balance: number;
+    available_balance: number;
+  }> {
+    const { data, error } = await supabase.rpc('redeem_friend_invite_code', {
+      p_user_id: userId,
+      p_code: code,
+    });
+
+    if (error) {
+      const msg = String(error.message || '');
+      if (error.code === '23505' || msg.includes('INVITE_ALREADY_REDEEMED')) {
+        throw new AppError('您已绑定过好友邀请码，每个账号仅限绑定一次', ErrorCode.INVITE_ALREADY_REDEEMED, 409);
+      }
+      if (msg.includes('INVITE_REDEEM_WINDOW_EXPIRED')) {
+        throw new ValidationError('仅支持新注册 7 天内的账号补填好友邀请码');
+      }
+      if (msg.includes('SELF_INVITE_FORBIDDEN')) {
+        throw new ValidationError('不能填写自己的邀请码');
+      }
+      if (msg.includes('MUTUAL_INVITE_FORBIDDEN')) {
+        throw new ValidationError('不能与已受您邀请的好友互相填写邀请码');
+      }
+      if (msg.includes('INVITE_WEEKLY_LIMIT_REACHED')) {
+        throw new ValidationError('该好友本周邀请名额（2 位）已满');
+      }
+      if (msg.includes('INVITE_CODE_EXPIRED')) {
+        throw new ValidationError('该邀请码已过期，请让好友分享本周最新邀请码');
+      }
+      if (error.code === '22023' || msg.includes('INVALID_FRIEND_INVITE_CODE')) {
+        throw new ValidationError('好友邀请码无效或已失效');
+      }
+      throw new ServiceUnavailableError('邀请码绑定暂时不可用，请稍后重试');
+    }
+
+    return data as {
+      redeemed: boolean;
+      usage_id: string;
+      invite_code: string;
+      inviter_user_id: string;
+      reward_status: ReferralRewardStatus;
+      inviter_reward_points: number;
+      invitee_reward_points: number;
+      balance: number;
+      available_balance: number;
+    };
+  }
+
+  async settleReferralRewardForInvitee(inviteeUserId: string): Promise<void> {
+    const { error } = await supabase.rpc('settle_referral_reward_for_invitee', {
+      p_invitee_user_id: inviteeUserId,
+    });
+    if (error) {
+      console.warn('[Referral] settle_referral_reward_for_invitee RPC warning:', error.message);
+    }
   }
 }
 

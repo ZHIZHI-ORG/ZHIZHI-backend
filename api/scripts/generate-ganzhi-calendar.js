@@ -68,7 +68,7 @@ function buildCalendarEntry(parts) {
   const solar = Solar.fromYmdHms(parts.year, parts.month, parts.day, 12, 0, 0);
   const lunar = solar.getLunar();
 
-  const yearGanZhi = lunar.getYearInGanZhi();
+  const yearGanZhi = lunar.getYearInGanZhiByLiChun();
   const monthGanZhi = lunar.getMonthInGanZhi();
   const dayGanZhi = lunar.getDayInGanZhi();
   const jieQi = lunar.getJieQi() || null;

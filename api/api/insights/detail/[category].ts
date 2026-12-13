@@ -3,7 +3,7 @@
  * GET /api/insights/detail/:category?bazi_id=xxx
  *
  * 依据：simple.md §6
- * 路径参数：category - overall / career / love / health / study
+ * 路径参数：category - overall / career / love / health
  * 返回：MediumInsightCard（golden_sentence + detailed_content + followUpQuestions）
  *
  * 同时记录用户行为（view_card），用于后期推荐权重统计
@@ -29,7 +29,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const data = await getInsightDetail(user.id, category, baziId);
 
     // 异步记录用户行为（不阻塞响应）
-    const validCategories = ['overall', 'career', 'love', 'health', 'study'];
+    const validCategories = ['overall', 'career', 'love', 'health'];
     if (validCategories.includes(category)) {
       userInteractionRepository.create({
         user_id: user.id,

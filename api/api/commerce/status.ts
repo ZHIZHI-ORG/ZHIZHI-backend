@@ -5,6 +5,7 @@ import { Response } from '../../src/utils/response';
 import { formatError } from '../../src/utils/errors';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  res.setHeader('Cache-Control', 'private, no-store');
   if (req.method !== 'GET') {
     return res.status(405).json({ success: false, error: { message: 'Method not allowed' } });
   }

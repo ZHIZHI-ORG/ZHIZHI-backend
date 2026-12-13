@@ -1,3 +1,5 @@
+import type { SupportedLocale } from '../utils/locale';
+
 export type HistoryRecordType =
   | 'daily_fortune'
   | 'insight'
@@ -15,6 +17,7 @@ export interface HistoryRecord {
   subtitle?: string | null;
   summary?: string | null;
   source_date?: string | null;
+  source_locale?: SupportedLocale;
   payload: Record<string, any>;
   thumbnail_key?: string | null;
   is_favorited: boolean;
@@ -40,6 +43,7 @@ export interface CreateHistoryRecordInput {
   subtitle?: string | null;
   summary?: string | null;
   source_date?: string | null;
+  source_locale?: SupportedLocale;
   bazi_profile_id?: string | null;
   category?: string | null;
   payload: Record<string, any>;
@@ -56,6 +60,7 @@ export interface HistoryRecordListItem {
   summary?: string | null;
   occurred_at: string;
   source_date?: string | null;
+  source_locale?: SupportedLocale;
   category?: string | null;
   is_favorited: boolean;
   thumbnail_key?: string | null;

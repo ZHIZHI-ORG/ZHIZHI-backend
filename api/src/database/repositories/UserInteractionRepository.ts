@@ -8,6 +8,7 @@ import {
   CreateUserInteractionInput,
   CategoryWeight,
   InteractionCategory,
+  INTERACTION_CATEGORIES,
 } from '../../models/UserInteraction';
 
 export class UserInteractionRepository {
@@ -35,7 +36,8 @@ export class UserInteractionRepository {
     const { data, error } = await supabase
       .from(this.tableName)
       .select('category')
-      .eq('user_id', userId);
+      .eq('user_id', userId)
+      .in('category', [...INTERACTION_CATEGORIES]);
 
     if (error || !data) {
       return [];

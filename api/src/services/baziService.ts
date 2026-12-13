@@ -10,6 +10,7 @@
  * 计算器：baziCalculator.ts（基于 lunar-javascript + 自研神煞查表）
  */
 
+import { createLuckBundleEncoder } from '../utils/compactLuckBundle';
 import { baziProfileRepository } from '../database/repositories/BaziProfileRepository';
 import {
   BaziProfile,
@@ -18,21 +19,39 @@ import {
   BaziProfileListQuery,
   BaziProfileListResponse,
 } from '../models/BaziProfile';
-import { ValidationError, NotFoundError, ForbiddenError } from '../utils/errors';
+import { AppError, ErrorCode, ValidationError, NotFoundError, ForbiddenError } from '../utils/errors';
+import { getContentAccess, isMonthlyFortuneMember } from './contentAccessService';
 import {
   buildDailyLuckData,
+  buildDailyLuckListForMonth,
   calculateFullChart,
   calculateSelfSitting,
   ensureChartLuckMetadata,
   calculateWeightedWuxingFromChart,
+  resolveStartLuckAge,
+  selectAnnualLuckByDate,
+  selectMajorCycleByDate,
 } from '../utils/baziCalculator';
 import {
+  buildMingliGanZhiEffectsBrief,
   buildMingliFactPanel,
   buildNatalMingliInteractions,
   buildTimingMingliInteractions,
   MingliInteraction,
+  MingliGanZhiEffectsBrief,
 } from '../utils/mingliInteractionEngine';
+import { buildBaziBasicInfo } from '../utils/baziBasicInfo';
+import { SupportedLocale, parseOptionalLocale } from '../utils/locale';
+import { buildMingliAiContext } from '../utils/mingliAiContext';
+import { buildPatternCandidates } from '../utils/patternJudgement';
+import {
+  buildZipingAiBrief,
+  buildZipingStructureFacts,
+  ZipingStructureFactsResult,
+} from '../utils/zipingStructureFacts';
+import { parseDailyFortuneProfileContextInput } from '../utils/dailyFortuneUserContext';
 import { normalizeBirthTimeForBazi } from './trueSolarTimeService';
+import { settleReferralRewardOnOwnerProfileCreated } from './inviteCodeService';
 
 // ============================================================
 // 创建档案
@@ -57,16 +76,42 @@ export async function createBaziProfile(
 
   // 1. 验证输入
   validateBaziInput(input);
+  const dailyFortuneContext = parseDailyFortuneProfileContextInput(
+    input.daily_fortune_context,
+  );
 
-  // 2. 本人档案唯一性检查
+  // 2. 本人档案唯一性检查 / 关系人档案数量上限（免费 3 人，会员 30 人）
   if (input.is_owner) {
     const hasOwner = await baziProfileRepository.hasOwnerProfile(userId);
     if (hasOwner) {
       throw new ValidationError('您已经创建过本人档案，无法重复创建');
     }
+  } else {
+    const [access, existingFriends] = await Promise.all([
+      getContentAccess(userId),
+      baziProfileRepository.findByOwner(userId, { is_owner: false, page: 1, page_size: 1 }),
+    ]);
+    const isMember = isMonthlyFortuneMember(access);
+    const friendLimit = isMember ? 30 : 3;
+    if (existingFriends.total >= friendLimit) {
+      throw new AppError(
+        isMember
+          ? `关系人档案已达会员上限（${friendLimit} 人），请先整理不需要的档案后再添加`
+          : `免费版最多可创建 ${friendLimit} 位关系人档案，开通会员可扩容至 30 位`,
+        ErrorCode.QUOTA_EXHAUSTED,
+        403,
+        {
+          cause: 'FRIEND_PROFILE_LIMIT_REACHED',
+          limit: friendLimit,
+          used: existingFriends.total,
+          is_member: isMember,
+        },
+      );
+    }
   }
 
   // 3. 先按出生地经纬度校准真太阳时，再计算完整命盘
+  const inputHasKnownHour = hasKnownBirthHour(input);
   const normalizedBirthTime = normalizeBirthTimeForBazi({
     year: input.birth_year,
     month: input.birth_month,
@@ -74,8 +119,8 @@ export async function createBaziProfile(
     hour: input.birth_hour ?? 12,
     minute: input.birth_minute ?? 0,
     timezone: input.birth_timezone || 'Asia/Shanghai',
-    longitude: input.birth_longitude,
-    latitude: input.birth_latitude,
+    longitude: inputHasKnownHour ? input.birth_longitude ?? undefined : undefined,
+    latitude: inputHasKnownHour ? input.birth_latitude ?? undefined : undefined,
   });
 
   const chart = await calculateFullChart(
@@ -88,9 +133,9 @@ export async function createBaziProfile(
     input.gender === 'female' ? 2 : 1,
     1,   // sect 默认流派1
   );
-  chart.calculationInfo = {
-    trueSolarTime: normalizedBirthTime,
-  };
+  chart.calculationInfo = inputHasKnownHour
+    ? { trueSolarTime: normalizedBirthTime }
+    : { hourPrecision: 'unknown', internalFallbackHour: 12 };
 
   // 4. 写入数据库
   const profile = await baziProfileRepository.create(userId, {
@@ -111,13 +156,14 @@ export async function createBaziProfile(
     birth_region: input.birth_region,
     birth_latitude: input.birth_latitude,
     birth_longitude: input.birth_longitude,
-    time_basis: normalizedBirthTime.timeBasis,
-    true_solar_time: formatNormalizedBirthTime(normalizedBirthTime.corrected),
-    true_solar_correction_minutes: normalizedBirthTime.correctionMinutes,
-    calculation_metadata: {
-      true_solar_time: normalizedBirthTime,
-    },
+    time_basis: inputHasKnownHour ? normalizedBirthTime.timeBasis : 'standard_time',
+    true_solar_time: inputHasKnownHour ? formatNormalizedBirthTime(normalizedBirthTime.corrected) : null,
+    true_solar_correction_minutes: inputHasKnownHour ? normalizedBirthTime.correctionMinutes : null,
+    calculation_metadata: inputHasKnownHour
+      ? { true_solar_time: normalizedBirthTime }
+      : { hour_precision: 'unknown', internal_fallback_hour: 12 },
     mbti: input.mbti,
+    daily_fortune_context: dailyFortuneContext,
     notes: input.notes,
     // 基础四柱冗余列
     bazi_year_stem: chart.year.stem,
@@ -126,8 +172,8 @@ export async function createBaziProfile(
     bazi_month_branch: chart.month.branch,
     bazi_day_stem: chart.day.stem,
     bazi_day_branch: chart.day.branch,
-    bazi_hour_stem: chart.time.stem,
-    bazi_hour_branch: chart.time.branch,
+    bazi_hour_stem: inputHasKnownHour ? chart.time.stem : null,
+    bazi_hour_branch: inputHasKnownHour ? chart.time.branch : null,
     // 五行分析
     wuxing_analysis: chart.wuxing,
     // 完整命盘 JSONB
@@ -136,6 +182,10 @@ export async function createBaziProfile(
     day_master: chart.dayMaster,
     day_master_element: chart.dayMasterElement,
   });
+
+  if (profile.is_owner) {
+    await settleReferralRewardOnOwnerProfileCreated(userId);
+  }
 
   return profile;
 }
@@ -222,7 +272,11 @@ export async function updateBaziProfile(
   const existing = await getBaziProfileById(userId, profileId);
   const merged = mergeBaziUpdateInput(existing, input);
   validateBaziInput(merged);
+  const dailyFortuneContext = parseDailyFortuneProfileContextInput(
+    merged.daily_fortune_context,
+  );
 
+  const mergedHasKnownHour = hasKnownBirthHour(merged);
   const normalizedBirthTime = normalizeBirthTimeForBazi({
     year: merged.birth_year,
     month: merged.birth_month,
@@ -230,8 +284,8 @@ export async function updateBaziProfile(
     hour: merged.birth_hour ?? 12,
     minute: merged.birth_minute ?? 0,
     timezone: merged.birth_timezone || 'Asia/Shanghai',
-    longitude: merged.birth_longitude,
-    latitude: merged.birth_latitude,
+    longitude: mergedHasKnownHour ? merged.birth_longitude ?? undefined : undefined,
+    latitude: mergedHasKnownHour ? merged.birth_latitude ?? undefined : undefined,
   });
 
   const chart = await calculateFullChart(
@@ -244,9 +298,9 @@ export async function updateBaziProfile(
     merged.gender === 'female' ? 2 : 1,
     1,
   );
-  chart.calculationInfo = {
-    trueSolarTime: normalizedBirthTime,
-  };
+  chart.calculationInfo = mergedHasKnownHour
+    ? { trueSolarTime: normalizedBirthTime }
+    : { hourPrecision: 'unknown', internalFallbackHour: 12 };
 
   return await baziProfileRepository.update(profileId, {
     is_owner: existing.is_owner,
@@ -264,13 +318,14 @@ export async function updateBaziProfile(
     birth_region: merged.birth_region,
     birth_latitude: merged.birth_latitude,
     birth_longitude: merged.birth_longitude,
-    time_basis: normalizedBirthTime.timeBasis,
-    true_solar_time: formatNormalizedBirthTime(normalizedBirthTime.corrected),
-    true_solar_correction_minutes: normalizedBirthTime.correctionMinutes,
-    calculation_metadata: {
-      true_solar_time: normalizedBirthTime,
-    },
+    time_basis: mergedHasKnownHour ? normalizedBirthTime.timeBasis : 'standard_time',
+    true_solar_time: mergedHasKnownHour ? formatNormalizedBirthTime(normalizedBirthTime.corrected) : null,
+    true_solar_correction_minutes: mergedHasKnownHour ? normalizedBirthTime.correctionMinutes : null,
+    calculation_metadata: mergedHasKnownHour
+      ? { true_solar_time: normalizedBirthTime }
+      : { hour_precision: 'unknown', internal_fallback_hour: 12 },
     mbti: merged.mbti,
+    daily_fortune_context: dailyFortuneContext,
     notes: merged.notes,
     bazi_year_stem: chart.year.stem,
     bazi_year_branch: chart.year.branch,
@@ -278,12 +333,28 @@ export async function updateBaziProfile(
     bazi_month_branch: chart.month.branch,
     bazi_day_stem: chart.day.stem,
     bazi_day_branch: chart.day.branch,
-    bazi_hour_stem: chart.time.stem,
-    bazi_hour_branch: chart.time.branch,
+    bazi_hour_stem: mergedHasKnownHour ? chart.time.stem : null,
+    bazi_hour_branch: mergedHasKnownHour ? chart.time.branch : null,
     wuxing_analysis: chart.wuxing,
     full_chart: chart,
     day_master: chart.dayMaster,
     day_master_element: chart.dayMasterElement,
+  });
+}
+
+/**
+ * Updates only the user's reality context. This must not recalculate or mutate
+ * deterministic chart facts.
+ */
+export async function updateBaziProfileContext(
+  userId: string,
+  profileId: string,
+  value: unknown,
+): Promise<BaziProfile> {
+  await getBaziProfileById(userId, profileId);
+  const dailyFortuneContext = parseDailyFortuneProfileContextInput(value);
+  return baziProfileRepository.update(profileId, {
+    daily_fortune_context: dailyFortuneContext,
   });
 }
 
@@ -299,8 +370,8 @@ function mergeBaziUpdateInput(
     birth_year: input.birth_year ?? existing.birth_year,
     birth_month: input.birth_month ?? existing.birth_month,
     birth_day: input.birth_day ?? existing.birth_day,
-    birth_hour: input.birth_hour ?? existing.birth_hour,
-    birth_minute: input.birth_minute ?? existing.birth_minute,
+    birth_hour: hasOwn(input, 'birth_hour') ? input.birth_hour : existing.birth_hour,
+    birth_minute: hasOwn(input, 'birth_minute') ? input.birth_minute : existing.birth_minute,
     is_lunar: input.is_lunar ?? existing.is_lunar,
     birth_timezone: input.birth_timezone ?? existing.birth_timezone,
     birth_country: input.birth_country ?? existing.birth_country,
@@ -308,6 +379,9 @@ function mergeBaziUpdateInput(
     birth_latitude: input.birth_latitude ?? existing.birth_latitude,
     birth_longitude: input.birth_longitude ?? existing.birth_longitude,
     mbti: input.mbti ?? existing.mbti,
+    daily_fortune_context: input.daily_fortune_context === undefined
+      ? existing.daily_fortune_context
+      : input.daily_fortune_context,
     notes: input.notes ?? existing.notes,
   };
 }
@@ -401,6 +475,75 @@ function weightedWuxingToContract(weighted: any) {
       branch: item.branch,
       note: item.note,
     })),
+  };
+}
+
+function patternCandidatesToContract(patternCandidates: any) {
+  if (!patternCandidates) return null;
+  const mapPenetration = (item: any) => ({
+    position: item.position,
+    stem: item.stem,
+    ten_god: item.tenGod,
+    weight: item.weight,
+  });
+  const mapRoot = (item: any) => ({
+    position: item.position,
+    branch: item.branch,
+    stem: item.stem,
+    qi: item.qi,
+    weight: item.weight,
+  });
+  const mapUsableGod = (item: any) => ({
+    id: item.id,
+    ten_god: item.tenGod,
+    stem: item.stem || '',
+    element: item.element || '',
+    source: item.source,
+    position: item.position || '',
+    branches: item.branches || [],
+    label: item.label || '',
+    confidence: item.confidence,
+    evidence: item.evidence || [],
+    notes: item.notes || [],
+  });
+  const mapCandidate = (candidate: any) => ({
+    id: candidate.id,
+    name: candidate.name,
+    family: candidate.family,
+    status: candidate.status,
+    confidence: candidate.confidence,
+    entry: candidate.entry,
+    ten_god: candidate.tenGod,
+    stem: candidate.stem || '',
+    element: candidate.element || '',
+    month_branch: candidate.monthBranch || '',
+    evidence: candidate.evidence || [],
+    penetration: (candidate.penetration || []).map(mapPenetration),
+    roots: (candidate.roots || []).map(mapRoot),
+    support_signals: candidate.supportSignals || [],
+    downgrade_signals: candidate.downgradeSignals || [],
+    notes: candidate.notes || [],
+  });
+
+  return {
+    method_version: patternCandidates.methodVersion || patternCandidates.method_version || 'pattern_candidates_v1',
+    regular: (patternCandidates.regular || []).map(mapCandidate),
+    mixed_qi: (patternCandidates.mixedQi || patternCandidates.mixed_qi || []).map(mapCandidate),
+    auxiliary: (patternCandidates.auxiliary || []).map(mapCandidate),
+    usable_gods: (patternCandidates.usableGods || patternCandidates.usable_gods || []).map(mapUsableGod),
+    notes: patternCandidates.notes || [],
+  };
+}
+
+function zipingAiBriefToContract(zipingAiBrief: any, ganZhiEffects?: MingliGanZhiEffectsBrief | null) {
+  if (!zipingAiBrief) return null;
+  return {
+    method_version: zipingAiBrief.method_version || zipingAiBrief.methodVersion || 'ziping_ai_brief_v1',
+    month_command: zipingAiBrief.month_command || '',
+    day_master_capacity: zipingAiBrief.day_master_capacity || '',
+    pattern_candidates: zipingAiBrief.pattern_candidates || [],
+    gan_zhi_effects: ganZhiEffects || zipingAiBrief.gan_zhi_effects || { heavenly_stems: [], earthly_branches: [] },
+    yongshen_arbitration_facts: zipingAiBrief.yongshen_arbitration_facts || '',
   };
 }
 
@@ -498,11 +641,24 @@ function getChart(profile: BaziProfile): any {
   return ensureChartLuckMetadata(chart, profile.day_master);
 }
 
+/**
+ * Unknown-hour profiles are still calculated internally with a noon fallback
+ * so the legacy chart and luck calculator can operate. Daily-fortune relation
+ * facts must never treat that implementation detail as a real natal pillar.
+ */
+export function projectChartToActualNatalPillars(chart: any, includeHour: boolean): any {
+  if (includeHour) return chart;
+  const { time: _internalFallbackTime, hour: _internalFallbackHour, ...actualChart } = chart || {};
+  return actualChart;
+}
+
 function mapMajorCycle(cycle: any, index: number) {
   return {
     id: `${cycle.startYear || 'unknown'}-${cycle.ganZhi || index}`,
     start_year: cycle.startYear,
     end_year: cycle.endYear,
+    start_date: cycle.startDate || null,
+    end_date: cycle.endDate || null,
     age_start: cycle.age,
     age_end: cycle.endAge,
     stem: cycle.stem,
@@ -527,6 +683,8 @@ function mapAnnualLuck(item: any) {
   return {
     id: `${item.year}-${item.ganZhi}`,
     year: item.year,
+    start_date: item.startDate || null,
+    end_date: item.endDate || null,
     age: item.age,
     stem: item.stem,
     branch: item.branch,
@@ -595,44 +753,115 @@ function mapDailyLuck(item: any) {
   };
 }
 
-export async function getBaziChart(userId: string, profileId: string) {
+export async function getBaziChart(userId: string, profileId: string, locale?: SupportedLocale) {
+  const resolvedLocale = parseOptionalLocale(locale);
   const profile = await getBaziProfileById(userId, profileId);
+  return buildBaziChartFromProfile(profile, resolvedLocale);
+}
+
+function buildBaziChartFromProfile(profile: BaziProfile, locale: SupportedLocale = 'zh-Hans') {
   const chart = getChart(profile);
+  const profileHasKnownHour = hasKnownBirthHour(profile);
+  const interactionChart = projectChartToActualNatalPillars(chart, profileHasKnownHour);
   const weightedWuxing = chart.weightedWuxing || chart.weighted_wuxing_analysis || calculateWeightedWuxingFromChart(chart);
-  const natalInteractions = buildNatalMingliInteractions(chart);
+  const { patternCandidates, zipingStructureFacts } = resolveZipingStructureFacts(
+    profile,
+    chart,
+    weightedWuxing,
+    profileHasKnownHour,
+  );
+  const existingZipingBrief = chart.zipingAiBrief
+    || chart.ziping_ai_brief
+    || (chart.ziping_structure?.method_version === 'ziping_ai_brief_v1' ? chart.ziping_structure : null);
+  const zipingAiBrief = existingZipingBrief || buildZipingAiBrief(zipingStructureFacts);
+  const baziBasicInfo = buildBaziBasicInfo({ profile, chart });
+  const localizedBasicInfo = locale === 'en'
+    ? buildBaziBasicInfo({ profile, chart, locale: 'en' })
+    : baziBasicInfo;
+  const natalInteractions = buildNatalMingliInteractions(interactionChart);
+  const natalGanZhiEffects = buildMingliGanZhiEffectsBrief(natalInteractions);
+  const zipingStructure = zipingAiBriefToContract(zipingAiBrief, natalGanZhiEffects);
+  const mingliAiContext = buildMingliAiContext({
+    baziBasicInfo,
+    zipingStructure: profileHasKnownHour ? zipingStructure : null,
+  });
+  const pillars = [
+    toSnakePillar('year', chart.year),
+    toSnakePillar('month', chart.month),
+    toSnakePillar('day', chart.day),
+    ...(profileHasKnownHour ? [toSnakePillar('hour', chart.time)] : []),
+  ];
 
   return {
     profile_id: profile.id,
+    mingli_ai_context: mingliAiContext,
+    bazi_basic_info: localizedBasicInfo,
     day_master: chart.dayMaster || profile.day_master || '',
     day_master_element: chart.dayMasterElement || profile.day_master_element || '',
-    hour_precision: profile.birth_hour === null || profile.birth_hour === undefined ? 'unknown' : 'known',
-    pillars: [
-      toSnakePillar('year', chart.year),
-      toSnakePillar('month', chart.month),
-      toSnakePillar('day', chart.day),
-      toSnakePillar('hour', chart.time),
-    ],
+    hour_precision: profileHasKnownHour ? 'known' : 'unknown',
+    pillars,
     wuxing_analysis: wuxingToContract(chart.wuxing || profile.wuxing_analysis),
     weighted_wuxing_analysis: weightedWuxingToContract(weightedWuxing),
+    pattern_candidates: profileHasKnownHour ? patternCandidatesToContract(patternCandidates) : null,
+    ziping_structure: profileHasKnownHour ? zipingStructure : null,
     mingli_facts: {
       rule_version: 'mingli_interactions_v1',
       fact_panel: mingliFactPanelToContract(buildMingliFactPanel(natalInteractions)),
       natal_interactions: natalInteractions.map(mingliInteractionToContract),
     },
-    calculation_info: {
-      start_luck_age: chart.startAge || 0,
-      start_luck_text: chart.startDate ? `起运时间：${chart.startDate}` : '',
-      start_luck_date: chart.startDate || null,
-      is_forward: chart.isForward ?? null,
-      transition_rule: chart.isForward === true ? '顺行' : chart.isForward === false ? '逆行' : '',
-      commanding_stem: chart.month?.stem || profile.bazi_month_stem || '',
-      time_basis: profile.time_basis || chart.calculationInfo?.trueSolarTime?.timeBasis || 'standard_time',
-      true_solar_time: profile.true_solar_time || null,
-      true_solar_correction_minutes: profile.true_solar_correction_minutes ?? chart.calculationInfo?.trueSolarTime?.correctionMinutes ?? null,
-      birth_longitude: profile.birth_longitude ?? chart.calculationInfo?.trueSolarTime?.longitude ?? null,
-      birth_latitude: profile.birth_latitude ?? chart.calculationInfo?.trueSolarTime?.latitude ?? null,
-    },
+    calculation_info: calculationInfoToContract(profile, chart, profileHasKnownHour),
   };
+}
+
+/**
+ * 排盘与起运的可核对依据。月令只有主气口径，不做节气分日司令，因此不输出“司令”字段。
+ */
+export function calculationInfoToContract(profile: BaziProfile, chart: any, profileHasKnownHour: boolean) {
+  return {
+    start_luck_age: resolveStartLuckAge(chart, profile.gender === 'female' ? 2 : 1),
+    start_luck_text: chart.startDate ? `起运时间：${chart.startDate}` : '',
+    start_luck_date: chart.startDate || null,
+    is_forward: chart.isForward ?? null,
+    transition_rule: chart.isForward === true ? '顺行' : chart.isForward === false ? '逆行' : '',
+    time_basis: profile.time_basis || chart.calculationInfo?.trueSolarTime?.timeBasis || 'standard_time',
+    true_solar_time: profile.true_solar_time || null,
+    true_solar_correction_minutes: profileHasKnownHour ? profile.true_solar_correction_minutes ?? chart.calculationInfo?.trueSolarTime?.correctionMinutes ?? null : null,
+    birth_longitude: profile.birth_longitude ?? (profileHasKnownHour ? chart.calculationInfo?.trueSolarTime?.longitude ?? null : null),
+    birth_latitude: profile.birth_latitude ?? (profileHasKnownHour ? chart.calculationInfo?.trueSolarTime?.latitude ?? null : null),
+  };
+}
+
+function resolveZipingStructureFacts(
+  profile: BaziProfile,
+  chart: any,
+  weightedWuxing: any,
+  includeHour: boolean,
+): { patternCandidates: any; zipingStructureFacts: ZipingStructureFactsResult } {
+  const actualChart = projectChartToActualNatalPillars(chart, includeHour);
+  const patternCandidates = (includeHour && (chart.patternCandidates || chart.pattern_candidates))
+    || buildPatternCandidates({
+      dayMaster: actualChart.dayMaster || profile.day_master || '',
+      year: actualChart.year,
+      month: actualChart.month,
+      day: actualChart.day,
+      ...(includeHour && actualChart.time ? { time: actualChart.time } : {}),
+      // A saved weighted result includes the internal noon placeholder for an
+      // unknown hour, so only four-pillar profiles may reuse it here.
+      ...(includeHour ? { weightedWuxing } : {}),
+    });
+  const zipingStructureFacts = (includeHour && (
+    chart.zipingStructureFacts
+    || (chart.ziping_structure?.method_version === 'ziping_structure_v2_fact_layer' ? chart.ziping_structure : null)
+  )) || buildZipingStructureFacts({
+    dayMaster: actualChart.dayMaster || profile.day_master || '',
+    dayMasterElement: actualChart.dayMasterElement || profile.day_master_element || '',
+    year: actualChart.year,
+    month: actualChart.month,
+    day: actualChart.day,
+    ...(includeHour && actualChart.time ? { time: actualChart.time } : {}),
+    patternCandidates,
+  });
+  return { patternCandidates, zipingStructureFacts };
 }
 
 export async function getBaziLuckTimeline(
@@ -644,24 +873,43 @@ export async function getBaziLuckTimeline(
     throw new ValidationError('day 必须是 YYYY-MM-DD 格式');
   }
   const profile = await getBaziProfileById(userId, profileId);
+  return buildBaziLuckTimelineFromProfile(profile, query);
+}
+
+export function buildBaziLuckTimelineFromProfile(
+  profile: BaziProfile,
+  query: { year?: number; month?: number; day?: string },
+) {
   const chart = getChart(profile);
-  const selectedDay = query.day || formatDateForLuck(new Date());
-  const year = query.year || Number(selectedDay.slice(0, 4));
+  const interactionChart = projectChartToActualNatalPillars(chart, hasKnownBirthHour(profile));
+  const requestedDay = query.day || formatDateForLuck(new Date());
+  const calendarYear = Number(requestedDay.slice(0, 4));
   const majorCycles = (chart.majorCycles || []) as any[];
-  const activeCycle = majorCycles.find((cycle) => year >= cycle.startYear && year <= cycle.endYear)
+  const requestedCycle = query.year === undefined ? undefined
+    : majorCycles.find(cycle => cycle.annualLuck?.some((annual: any) => annual.year === query.year));
+  if (query.year !== undefined && !requestedCycle) throw new ValidationError('year 超出档案流年范围');
+  const activeCycle = requestedCycle || selectMajorCycleByDate(majorCycles, requestedDay)
+    || majorCycles.find((cycle) => calendarYear >= cycle.startYear && calendarYear <= cycle.endYear)
     || majorCycles[0];
   const annualLucks = (activeCycle?.annualLuck || []).map(mapAnnualLuck);
-  const selectedAnnual = (activeCycle?.annualLuck || []).find((item: any) => item.year === year)
+  const selectedAnnual = (query.year !== undefined
+    ? majorCycles.flatMap((cycle) => cycle.annualLuck || []).find((item: any) => item.year === query.year)
+    : selectAnnualLuckByDate(majorCycles, requestedDay))
+    || (activeCycle?.annualLuck || []).find((item: any) => item.year === calendarYear)
     || activeCycle?.annualLuck?.[0];
-  const selectedMonth = selectMonthlyLuck(selectedAnnual?.monthlyLuck || [], query.month, selectedDay);
+  const year = selectedAnnual?.year || query.year || calendarYear;
+  const selectedMonth = selectMonthlyLuck(selectedAnnual?.monthlyLuck || [], query.month, requestedDay);
+  if (query.month !== undefined && !selectedMonth) throw new ValidationError('month 超出流月范围');
+  const selectedDay = resolveSelectedDay(query.day, requestedDay, selectedMonth);
   const selectedDaily = buildDailyLuckData(chart.dayMaster || profile.day_master || '', selectedDay);
-  const timingInteractions = buildTimingMingliInteractions(chart, {
+  const dailyLucks = buildDailyLuckListForMonth(chart.dayMaster || profile.day_master || '', selectedMonth, selectedDay);
+  const timingInteractions = buildTimingMingliInteractions(interactionChart, {
     dayun: activeCycle,
     liunian: selectedAnnual,
     liuyue: selectedMonth,
     liuri: selectedDaily,
   });
-  const natalInteractions = buildNatalMingliInteractions(chart);
+  const natalInteractions = buildNatalMingliInteractions(interactionChart);
 
   return {
     profile_id: profile.id,
@@ -677,10 +925,118 @@ export async function getBaziLuckTimeline(
     major_cycles: majorCycles.map(mapMajorCycle),
     annual_lucks: annualLucks,
     monthly_lucks: (selectedAnnual?.monthlyLuck || []).map(mapMonthlyLuck),
-    daily_lucks: selectedDaily ? [mapDailyLuck(selectedDaily)] : [],
+    daily_lucks: dailyLucks.map(mapDailyLuck),
     fact_panel: mingliFactPanelToContract(buildMingliFactPanel([...timingInteractions, ...natalInteractions])),
     timing_interactions: timingInteractions.map(mingliInteractionToContract),
   };
+}
+
+/**
+ * 为首页 V2 日运构建同一档案快照下的原局与流运事实。
+ *
+ * 公开 chart/luck 接口各自读取档案，不能直接串成一次 AI 输入；
+ * 这个边界只读一次 owned profile，并把有效日期显式传给流运构建器。
+ */
+export async function getBaziDailyFortuneEngineBundle(
+  userId: string,
+  profileId: string,
+  effectiveDate: string,
+) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+    throw new ValidationError('effectiveDate 必须是 YYYY-MM-DD 格式');
+  }
+
+  const profile = await baziProfileRepository.findOwnedById(userId, profileId);
+  if (!profile) {
+    throw new NotFoundError('八字档案不存在');
+  }
+
+  const rawChart = getChart(profile);
+  const weightedWuxing = rawChart.weightedWuxing
+    || rawChart.weighted_wuxing_analysis
+    || calculateWeightedWuxingFromChart(rawChart);
+  // The legacy calculator internally inserts noon when the birth hour is
+  // unknown. Resolve a fresh three-pillar structure without that placeholder.
+  const zipingStructureFacts = resolveZipingStructureFacts(
+    profile,
+    rawChart,
+    weightedWuxing,
+    hasKnownBirthHour(profile),
+  ).zipingStructureFacts;
+
+  return {
+    profile,
+    chart: buildBaziChartFromProfile(profile),
+    timeline: buildBaziLuckTimelineFromProfile(profile, { day: effectiveDate }),
+    zipingStructureFacts,
+  };
+}
+
+export async function getBaziLuckDisplayBundle(userId: string, profileId: string) {
+  const profile = await getBaziProfileById(userId, profileId);
+  const buildStartedAt = Date.now();
+  const chart = getChart(profile);
+  const interactionChart = projectChartToActualNatalPillars(chart, hasKnownBirthHour(profile));
+  const encoder = createLuckBundleEncoder();
+  const dayMaster = chart.dayMaster || profile.day_master || '';
+  const majorCycles = (chart.majorCycles || []) as any[];
+
+  const result = {
+    profile_id: profile.id,
+    profile_updated_at: profile.updated_at || null,
+    cache_version: 'bazi_luck_display_bundle_v2',
+    generated_at: new Date().toISOString(),
+    chart: buildBaziChartFromProfile(profile),
+    ...encoder.tables,
+    major_cycles: majorCycles.map((cycle, index) => {
+      const annualLuck = (cycle.annualLuck || []) as any[];
+      const timingInteractions = buildTimingMingliInteractions(interactionChart, {
+        dayun: cycle,
+      });
+
+      return {
+        cycle: mapMajorCycle(cycle, index),
+        timing_interactions: timingInteractions.map(item => encoder.relation(mingliInteractionToContract(item))),
+        annual_lucks: annualLuck.map((annual: any) => {
+          const monthlyLuck = (annual.monthlyLuck || []) as any[];
+          const annualInteractions = buildTimingMingliInteractions(interactionChart, {
+            dayun: cycle,
+            liunian: annual,
+          });
+
+          return {
+            annual: mapAnnualLuck(annual),
+            timing_interactions: annualInteractions.map(item => encoder.relation(mingliInteractionToContract(item))),
+            monthly_lucks: monthlyLuck.map((monthly: any) => {
+              const monthlyInteractions = buildTimingMingliInteractions(interactionChart, {
+                dayun: cycle,
+                liunian: annual,
+                liuyue: monthly,
+              });
+              const dailyLucks = buildDailyLuckListForMonth(dayMaster, monthly, monthly.startDate);
+
+              return {
+                monthly: mapMonthlyLuck(monthly),
+                timing_interactions: monthlyInteractions.map(item => encoder.relation(mingliInteractionToContract(item))),
+                daily_lucks: dailyLucks.map(item => encoder.day(mapDailyLuck(item))),
+              };
+            }),
+          };
+        }),
+      };
+    }),
+  };
+  if (process.env.NODE_ENV === 'production') {
+    console.info('[luck-bundle] build', { duration_ms: Date.now() - buildStartedAt,
+      unique_relations: encoder.tables.relation_dictionary.length });
+  }
+  return result;
+}
+
+function resolveSelectedDay(queryDay: string | undefined, requestedDay: string, selectedMonth: any): string {
+  if (queryDay) return queryDay;
+  if (isDayInMonthlyLuck(requestedDay, selectedMonth)) return requestedDay;
+  return selectedMonth?.startDate || requestedDay;
 }
 
 function selectMonthlyLuck(monthlyLuck: any[], month: number | undefined, day: string) {
@@ -694,6 +1050,11 @@ function selectMonthlyLuck(monthlyLuck: any[], month: number | undefined, day: s
   if (byDate) return byDate;
   const gregorianMonth = Number(day.slice(5, 7));
   return monthlyLuck.find((item: any) => item.month === gregorianMonth) || null;
+}
+
+function isDayInMonthlyLuck(day: string, selectedMonth: any): boolean {
+  if (!selectedMonth?.startDate || !selectedMonth?.endDate) return true;
+  return day >= selectedMonth.startDate && day < selectedMonth.endDate;
 }
 
 function formatDateForLuck(date: Date): string {
@@ -792,12 +1153,12 @@ function validateBaziInput(input: CreateBaziProfileInput): void {
   }
 
   // 时辰（可选）
-  if (input.birth_hour !== undefined && (input.birth_hour < 0 || input.birth_hour > 23)) {
+  if (input.birth_hour !== undefined && input.birth_hour !== null && (input.birth_hour < 0 || input.birth_hour > 23)) {
     throw new ValidationError('出生小时须在 0 到 23 之间');
   }
 
   // 分钟（可选）
-  if (input.birth_minute !== undefined && (input.birth_minute < 0 || input.birth_minute > 59)) {
+  if (input.birth_minute !== undefined && input.birth_minute !== null && (input.birth_minute < 0 || input.birth_minute > 59)) {
     throw new ValidationError('出生分钟须在 0 到 59 之间');
   }
 
@@ -808,19 +1169,27 @@ function validateBaziInput(input: CreateBaziProfileInput): void {
   validateCoordinate(input.birth_latitude, '出生地纬度', -90, 90);
   validateCoordinate(input.birth_longitude, '出生地经度', -180, 180);
 
-  const hasClockTime = input.birth_hour !== undefined || input.birth_minute !== undefined;
-  if (hasClockTime && (input.birth_latitude === undefined || input.birth_longitude === undefined)) {
+  const hasClockTime = hasKnownBirthHour(input) || (input.birth_minute !== undefined && input.birth_minute !== null);
+  if (hasClockTime && (input.birth_latitude === undefined || input.birth_latitude === null || input.birth_longitude === undefined || input.birth_longitude === null)) {
     throw new ValidationError('出生地经纬度不能为空。真太阳时排盘需要前端提交出生地经纬度。');
   }
 }
 
-function validateCoordinate(value: number | undefined, label: string, min: number, max: number): void {
-  if (value === undefined) {
+function validateCoordinate(value: number | undefined | null, label: string, min: number, max: number): void {
+  if (value === undefined || value === null) {
     return;
   }
   if (!Number.isFinite(value) || value < min || value > max) {
     throw new ValidationError(`${label}必须在 ${min} 到 ${max} 之间`);
   }
+}
+
+function hasOwn<T extends object>(value: T, key: keyof T): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function hasKnownBirthHour(input: { birth_hour?: number | null }): input is { birth_hour: number } {
+  return input.birth_hour !== undefined && input.birth_hour !== null;
 }
 
 function isValidTimezone(timezone: string): boolean {

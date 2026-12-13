@@ -5,6 +5,7 @@
  */
 import { supabase } from '../supabase';
 import { User, UpdateUserInput, UserProfile } from '../../models/User';
+import { AppError, ErrorCode, ServiceUnavailableError, ValidationError } from '../../utils/errors';
 
 export class UserRepository {
   private tableName = 'users';
@@ -20,11 +21,10 @@ export class UserRepository {
       .select('*')
       .eq('id', id)
       .is('deleted_at', null) // 只查询未删除的用户
-      .single();
+      .maybeSingle();
 
     if (error) {
-      console.error('查询用户失败:', error);
-      return null;
+      throw new ServiceUnavailableError('用户资料暂时无法读取，请稍后重试');
     }
 
     return data as User;
@@ -41,10 +41,10 @@ export class UserRepository {
       .select('*')
       .eq('email', email)
       .is('deleted_at', null)
-      .single();
+      .maybeSingle();
 
     if (error) {
-      return null;
+      throw new ServiceUnavailableError('用户资料暂时无法读取，请稍后重试');
     }
 
     return data as User;
@@ -73,37 +73,36 @@ export class UserRepository {
    * @param input - 用户数据
    * @returns User
    */
-  async create(input: { id: string; email: string; display_name?: string }): Promise<User> {
-    const { data, error } = await supabase
-      .from(this.tableName)
-      .insert({
-        id: input.id,
-        email: input.email,
-        display_name: input.display_name || null,
-        is_active: true,
-        is_email_verified: false,
-        bazi_profile_count: 0,
-      })
-      .select()
-      .single();
+  async create(input: {
+    id: string;
+    email: string;
+    display_name?: string;
+    is_email_verified?: boolean;
+    invite_code_id?: string;
+  }): Promise<User> {
+    const { data, error } = await supabase.rpc('create_business_user', {
+      p_user_id: input.id, p_email: input.email, p_display_name: input.display_name || null,
+      p_email_verified: input.is_email_verified ?? false, p_invite_code_id: input.invite_code_id || null,
+    });
 
     if (error) {
-      throw new Error(`创建用户记录失败: ${error.message}`);
+      const msg = String(error.message || '');
+      if (msg.includes('INVITE_WEEKLY_LIMIT_REACHED')) {
+        throw new ValidationError('该好友本周邀请名额（2 位）已满，请清空邀请码或更换邀请码后重试');
+      }
+      if (msg.includes('SELF_INVITE_FORBIDDEN')) {
+        throw new ValidationError('不能使用自己的邀请码');
+      }
+      if (error.code === '22023') throw new ValidationError('邀请码已不可用，请核对或清空后重新提交');
+      if (error.code === '23505') {
+        throw new AppError('账号已存在，请登录；未设置或忘记密码时，可用验证码登录或重置密码', ErrorCode.DUPLICATE_EMAIL, 409);
+      }
+      throw new ServiceUnavailableError('账号创建暂时失败，请稍后重试');
     }
 
     return data as User;
   }
 
-  async hardDeleteById(id: string): Promise<void> {
-    const { error } = await supabase
-      .from(this.tableName)
-      .delete()
-      .eq('id', id);
-
-    if (error) {
-      throw new Error(`删除用户记录失败: ${error.message}`);
-    }
-  }
 
   /**
    * 更新用户信息

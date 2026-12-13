@@ -24,6 +24,8 @@ export interface InviteCode {
   created_at: string;      // 创建时间
 }
 
+export type ReferralRewardStatus = 'not_applicable' | 'pending_profile' | 'granted';
+
 /**
  * 邀请使用记录实体（对应 invite_usages 表）
  */
@@ -32,6 +34,33 @@ export interface InviteUsage {
   invite_code_id: string;    // 关联的邀请码
   used_by_user_id: string;   // 使用者的 user.id
   used_at: string;           // 使用时间
+  inviter_user_id?: string | null;
+  reward_status?: ReferralRewardStatus;
+  inviter_reward_points?: number;
+  invitee_reward_points?: number;
+  reward_granted_at?: string | null;
+}
+
+export interface RedeemedInviteSummary {
+  invite_code: string;
+  inviter_user_id: string | null;
+  inviter_display_name: string | null;
+  reward_status: ReferralRewardStatus;
+  reward_points: number;
+  redeemed_at: string;
+}
+
+export interface RedeemFriendInviteResult {
+  redeemed: boolean;
+  usage_id: string;
+  invite_code: string;
+  inviter_user_id: string;
+  reward_status: ReferralRewardStatus;
+  inviter_reward_points: number;
+  invitee_reward_points: number;
+  balance: number;
+  available_balance: number;
+  message: string;
 }
 
 /**

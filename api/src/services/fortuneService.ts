@@ -4,7 +4,7 @@
  * 职责：
  *   1. 获取用户当前使用的八字档案
  *   2. 获取用户行为权重（用于 AI 个性化）
- *   3. 调用 geminiClient 生成完整每日运势数据
+ *   3. 调用 fortuneAi 生成完整每日运势数据
  *   4. 按接口需要拆分返回对应字段
  */
 
@@ -18,7 +18,7 @@ import {
   generateDrilldownAnswer,
   DailyFortuneData,
   FollowUpQuestion,
-} from '../utils/geminiClient';
+} from '../utils/fortuneAi';
 import { NotFoundError, ValidationError } from '../utils/errors';
 
 const crypto = require('crypto') as typeof import('crypto');
@@ -165,7 +165,6 @@ function categoryDisplayName(category: string): string {
     career: '事业发展',
     love: '情感关系',
     health: '身心健康',
-    study: '学习成长',
   };
   return names[category] || category;
 }
@@ -198,7 +197,7 @@ async function getDailyFortuneData(
 
   const sourceDate = getTodayString();
   const baziProfileId = profile.id;
-  const dedupeKey = `daily_fortune:${baziProfileId}:${sourceDate}`;
+  const dedupeKey = `daily_fortune:categories_v2:${baziProfileId}:${sourceDate}`;
   const cached = await historyRepository.findByDedupeKey(userId, dedupeKey);
   if (cached?.payload?.fortune_data) {
     return {
@@ -278,7 +277,7 @@ export async function getInsightCards(userId: string, baziId?: string) {
  */
 export async function getInsightAnalysis(userId: string, baziId?: string) {
   const { data } = await getDailyFortuneData(userId, baziId);
-  const categories = ['overall', 'career', 'love', 'health', 'study'] as const;
+  const categories = ['overall', 'career', 'love', 'health'] as const;
 
   return {
     date: data.date,
@@ -299,7 +298,7 @@ export async function getInsightDetail(
   category: string,
   baziId?: string
 ) {
-  const validCategories = ['overall', 'career', 'love', 'health', 'study'];
+  const validCategories = ['overall', 'career', 'love', 'health'];
   if (!validCategories.includes(category)) {
     throw new NotFoundError(`不支持的分析类别: ${category}`);
   }

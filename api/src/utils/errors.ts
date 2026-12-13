@@ -8,6 +8,8 @@ export enum ErrorCode {
   UNAUTHORIZED = 'UNAUTHORIZED',
   FORBIDDEN = 'FORBIDDEN',
   INVALID_TOKEN = 'INVALID_TOKEN',
+  APPLE_REAUTH_REQUIRED = 'APPLE_REAUTH_REQUIRED',
+  GOOGLE_REAUTH_REQUIRED = 'GOOGLE_REAUTH_REQUIRED',
 
   // 请求相关错误
   BAD_REQUEST = 'BAD_REQUEST',
@@ -18,10 +20,16 @@ export enum ErrorCode {
   DUPLICATE_USERNAME = 'DUPLICATE_USERNAME',
   DUPLICATE_EMAIL = 'DUPLICATE_EMAIL',
   INVALID_CREDENTIALS = 'INVALID_CREDENTIALS',
+  INSUFFICIENT_CREDITS = 'INSUFFICIENT_CREDITS',
+  POINTS_REFUND_DEBT = 'POINTS_REFUND_DEBT',
+  QUOTA_EXHAUSTED = 'QUOTA_EXHAUSTED',
+  MEMBERSHIP_REQUIRED = 'MEMBERSHIP_REQUIRED',
+  INVITE_ALREADY_REDEEMED = 'INVITE_ALREADY_REDEEMED',
 
   // 服务器错误
   INTERNAL_SERVER_ERROR = 'INTERNAL_SERVER_ERROR',
   DATABASE_ERROR = 'DATABASE_ERROR',
+  SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
 }
 
 /**
@@ -40,7 +48,7 @@ export class AppError extends Error {
     this.details = details;
 
     // 确保 instanceof 正确工作
-    Object.setPrototypeOf(this, AppError.prototype);
+    Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
@@ -85,6 +93,16 @@ export class ValidationError extends AppError {
 }
 
 /**
+ * 上游依赖暂时不可用（503）
+ */
+export class ServiceUnavailableError extends AppError {
+  constructor(message: string = '服务暂时不可用，请稍后重试', details?: any) {
+    super(message, ErrorCode.SERVICE_UNAVAILABLE, 503, details);
+    this.name = 'ServiceUnavailableError';
+  }
+}
+
+/**
  * 错误响应格式化
  */
 export interface ErrorResponse {
@@ -116,15 +134,17 @@ export function formatError(error: any): { statusCode: number; body: ErrorRespon
   }
 
   // 默认为服务器内部错误
-  console.error('未处理的错误:', error);
+  console.error('未处理的错误', {
+    name: error instanceof Error ? error.name : 'UnknownError',
+  });
   return {
     statusCode: 500,
-    body: {
-      success: false,
-      error: {
-        code: ErrorCode.INTERNAL_SERVER_ERROR,
-        message: error.message || '服务器内部错误',
+      body: {
+        success: false,
+        error: {
+          code: ErrorCode.INTERNAL_SERVER_ERROR,
+          message: '服务器内部错误',
+        },
       },
-    },
   };
 }

@@ -3,6 +3,8 @@
  * 对应数据库表：users
  */
 
+import type { SupportedLocale } from '../utils/locale';
+
 /**
  * 用户实体（完整信息）
  */
@@ -17,6 +19,7 @@ export interface User {
   school?: string;
   mbti?: string;
   notes?: string;
+  preferred_locale?: SupportedLocale | null;
   is_active: boolean;
   is_email_verified: boolean;
   bazi_profile_count: number; // 创建的八字档案数量
@@ -69,6 +72,7 @@ export interface UserProfile {
   school?: string;
   mbti?: string;
   notes?: string;
+  preferred_locale?: SupportedLocale | null;
 }
 
 /**

@@ -35,6 +35,7 @@ import deleteAccountHandler   from './api/auth/delete-account';
 // 用户模块（对应 simple.md §7 用户资料模块）
 import profileHandler          from './api/user/profile';
 import inviteCodeHandler       from './api/user/invite-code';
+import inviteCodeRedeemHandler from './api/user/invite-code/redeem';
 import invitationsHandler      from './api/user/invitations';
 import profileExtendedHandler  from './api/user/profile/extended';
 
@@ -42,13 +43,46 @@ import profileExtendedHandler  from './api/user/profile/extended';
 import baziCreateHandler from './api/bazi/create';
 import baziListHandler   from './api/bazi/list';
 import baziByIdHandler   from './api/bazi/[id]';
+import baziContextHandler from './api/bazi/[id]/context';
 import baziChartHandler  from './api/bazi/[id]/chart';
+import baziZiweiHandler  from './api/bazi/[id]/ziwei';
 import baziLuckHandler   from './api/bazi/[id]/luck';
 import baziLuckAnalysisHandler from './api/bazi/[id]/luck-analysis';
+import baziLuckBundleHandler from './api/bazi/[id]/luck-bundle';
 
 // 运势模块（对应 simple.md §5 首页模块）
 import fortuneDailyHandler from './api/fortune/daily';
 import fortuneDrilldownHandler from './api/fortune/drilldown';
+import fortuneDailyV2Handler from './api/v2/fortune/daily';
+import {
+  handleResolveDailyFortuneQa,
+  handleUnlockDailyFortuneScene,
+} from './src/routes/dailyFortuneRoutes';
+import { handleReapCreditsReservations } from './src/routes/cronRoutes';
+import {
+  monthlyFortuneHandler,
+  monthlyFortuneSummaryHandler,
+} from './src/routes/monthlyFortuneRoutes';
+import {
+  synastryChartHandler,
+  synastryFollowUpsHandler,
+  synastryMonthlyHandler,
+  synastryMonthlyResolveHandler,
+  synastryReportHandler,
+  synastryReportResolveHandler,
+} from './src/routes/synastryRoutes';
+import {
+  calibrationAtlasHandler,
+  calibrationRetrodictionHandler,
+  calibrationSealsHandler,
+} from './src/routes/calibrationRoutes';
+import recommendationNextHandler from './api/v2/recommendations/next';
+import recommendationEventsHandler from './api/v2/recommendations/events';
+import recommendationBatchHandler from './api/v2/recommendations/[batchId]';
+import mediumInsightDailyHandler from './api/v2/insights/medium/daily';
+import mediumInsightEventsHandler from './api/v2/insights/medium/events';
+import insightDetailsV2Handler from './api/v2/insights/details';
+import insightFollowUpsV2Handler from './api/v2/insights/follow-ups';
 
 // 洞察模块（对应 simple.md §6 洞察分析模块）
 import insightCardsHandler    from './api/insights/cards';
@@ -65,6 +99,10 @@ import commerceStatusHandler from './api/commerce/status';
 import commerceTransactionSyncHandler from './api/commerce/transactions/sync';
 import commercePointsLedgerHandler from './api/commerce/points/ledger';
 import commercePointsConsumeHandler from './api/commerce/points/consume';
+import commerceAppleNotificationHandler from './api/commerce/notifications/apple';
+import commerceAppleSandboxNotificationHandler from './api/commerce/notifications/apple-sandbox';
+import privacyPolicyHandler from './api/legal/privacy';
+import supportHandler from './api/legal/support';
 
 // ─────────────────────────────────────────────────────────────
 // 路由表（精确路径匹配）
@@ -88,6 +126,7 @@ const routes: Record<string, any> = {
   // 用户模块
   '/api/user/profile':          profileHandler,
   '/api/user/invite-code':      inviteCodeHandler,
+  '/api/user/invite-code/redeem': inviteCodeRedeemHandler,
   '/api/user/invitations':      invitationsHandler,
   '/api/user/profile/extended': profileExtendedHandler,
 
@@ -98,6 +137,26 @@ const routes: Record<string, any> = {
   // 运势模块
   '/api/fortune/daily': fortuneDailyHandler,
   '/api/fortune/drilldown': fortuneDrilldownHandler,
+  '/api/v2/fortune/daily': fortuneDailyV2Handler,
+  '/api/v2/fortune/daily/scene-unlock': handleUnlockDailyFortuneScene,
+  '/api/v2/fortune/daily/qa': handleResolveDailyFortuneQa,
+  '/api/v2/fortune/monthly': monthlyFortuneHandler,
+  '/api/v2/fortune/monthly/summary': monthlyFortuneSummaryHandler,
+  '/api/v2/recommendations/next': recommendationNextHandler,
+  '/api/v2/recommendations/events': recommendationEventsHandler,
+  '/api/v2/insights/medium/daily': mediumInsightDailyHandler,
+  '/api/v2/insights/medium/events': mediumInsightEventsHandler,
+  '/api/v2/insights/details': insightDetailsV2Handler,
+  '/api/v2/insights/follow-ups': insightFollowUpsV2Handler,
+  '/api/v2/synastry/chart': synastryChartHandler,
+  '/api/v2/synastry/report/resolve': synastryReportResolveHandler,
+  '/api/v2/synastry/report': synastryReportHandler,
+  '/api/v2/synastry/monthly/resolve': synastryMonthlyResolveHandler,
+  '/api/v2/synastry/monthly': synastryMonthlyHandler,
+  '/api/v2/synastry/follow-ups': synastryFollowUpsHandler,
+  '/api/v2/calibration/retrodiction': calibrationRetrodictionHandler,
+  '/api/v2/calibration/atlas': calibrationAtlasHandler,
+  '/api/v2/calibration/seals': calibrationSealsHandler,
 
   // 洞察模块（精确路径，动态 /api/insights/detail/:category 在下方处理）
   '/api/insights/cards':    insightCardsHandler,
@@ -111,6 +170,11 @@ const routes: Record<string, any> = {
   '/api/commerce/transactions/sync': commerceTransactionSyncHandler,
   '/api/commerce/points/ledger': commercePointsLedgerHandler,
   '/api/commerce/points/consume': commercePointsConsumeHandler,
+  '/api/commerce/notifications/apple': commerceAppleNotificationHandler,
+  '/api/commerce/notifications/apple-sandbox': commerceAppleSandboxNotificationHandler,
+  '/api/internal/cron/reap-reservations': handleReapCreditsReservations,
+  '/api/legal/privacy': privacyPolicyHandler,
+  '/api/legal/support': supportHandler,
 };
 
 
@@ -127,7 +191,25 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   // 处理浏览器 OPTIONS 预检请求
-  if (req.method === 'OPTIONS') {
+  if (
+    req.method === 'OPTIONS'
+    && pathname !== '/api/v2/fortune/daily'
+    && pathname !== '/api/v2/fortune/monthly'
+    && pathname !== '/api/v2/fortune/monthly/summary'
+    && pathname !== '/api/v2/recommendations/next'
+    && pathname !== '/api/v2/recommendations/events'
+    && pathname !== '/api/v2/insights/medium/daily'
+    && pathname !== '/api/v2/insights/medium/events'
+    && pathname !== '/api/v2/insights/details'
+    && pathname !== '/api/v2/insights/follow-ups'
+    && pathname !== '/api/v2/synastry/chart'
+    && pathname !== '/api/v2/synastry/report/resolve'
+    && pathname !== '/api/v2/synastry/report'
+    && pathname !== '/api/v2/synastry/monthly/resolve'
+    && pathname !== '/api/v2/synastry/monthly'
+    && pathname !== '/api/v2/synastry/follow-ups'
+    && !/^\/api\/v2\/recommendations\/[^/]+$/.test(pathname)
+  ) {
     res.writeHead(200);
     res.end();
     return;
@@ -145,10 +227,16 @@ const server = http.createServer(async (req, res) => {
     if (id && id !== 'list' && id !== 'create') {
       if (child === 'chart') {
         handler = baziChartHandler;
+      } else if (child === 'ziwei') {
+        handler = baziZiweiHandler;
+      } else if (child === 'context') {
+        handler = baziContextHandler;
       } else if (child === 'luck') {
         handler = baziLuckHandler;
       } else if (child === 'luck-analysis') {
         handler = baziLuckAnalysisHandler;
+      } else if (child === 'luck-bundle') {
+        handler = baziLuckBundleHandler;
       } else if (!child) {
         handler = baziByIdHandler;
       }
@@ -173,6 +261,15 @@ const server = http.createServer(async (req, res) => {
     if (category) {
       handler = insightDetailHandler;
       params = { category };
+    }
+  }
+
+  // Step 5: dynamic recommendation batch polling.
+  if (!handler && pathname.startsWith('/api/v2/recommendations/')) {
+    const batchId = pathname.replace('/api/v2/recommendations/', '').split('/').filter(Boolean)[0];
+    if (batchId && batchId !== 'next' && batchId !== 'events') {
+      handler = recommendationBatchHandler;
+      params = { batchId };
     }
   }
 

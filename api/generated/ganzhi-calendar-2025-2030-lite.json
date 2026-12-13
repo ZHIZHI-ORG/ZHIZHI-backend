@@ -1,7 +1,7 @@
 {
   "version": "1.0.0-lite",
   "timezone": "Asia/Shanghai",
-  "generatedAt": "2026-04-20T06:36:43.820Z",
+  "generatedAt": "2026-12-08T15:22:31.023Z",
   "range": {
     "start": "2025-01-01",
     "end": "2030-12-31",
@@ -206,38 +206,38 @@
     },
     {
       "date": "2025-01-29",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "甲辰",
       "monthGanZhi": "丁丑",
       "dayGanZhi": "戊戌",
-      "ganZhiLabel": "乙巳年丁丑月戊戌日"
+      "ganZhiLabel": "甲辰年丁丑月戊戌日"
     },
     {
       "date": "2025-01-30",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "甲辰",
       "monthGanZhi": "丁丑",
       "dayGanZhi": "己亥",
-      "ganZhiLabel": "乙巳年丁丑月己亥日"
+      "ganZhiLabel": "甲辰年丁丑月己亥日"
     },
     {
       "date": "2025-01-31",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "甲辰",
       "monthGanZhi": "丁丑",
       "dayGanZhi": "庚子",
-      "ganZhiLabel": "乙巳年丁丑月庚子日"
+      "ganZhiLabel": "甲辰年丁丑月庚子日"
     },
     {
       "date": "2025-02-01",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "甲辰",
       "monthGanZhi": "丁丑",
       "dayGanZhi": "辛丑",
-      "ganZhiLabel": "乙巳年丁丑月辛丑日"
+      "ganZhiLabel": "甲辰年丁丑月辛丑日"
     },
     {
       "date": "2025-02-02",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "甲辰",
       "monthGanZhi": "丁丑",
       "dayGanZhi": "壬寅",
-      "ganZhiLabel": "乙巳年丁丑月壬寅日"
+      "ganZhiLabel": "甲辰年丁丑月壬寅日"
     },
     {
       "date": "2025-02-03",
@@ -2803,94 +2803,94 @@
     },
     {
       "date": "2026-02-04",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "己酉",
-      "ganZhiLabel": "乙巳年庚寅月己酉日"
+      "ganZhiLabel": "丙午年庚寅月己酉日"
     },
     {
       "date": "2026-02-05",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "庚戌",
-      "ganZhiLabel": "乙巳年庚寅月庚戌日"
+      "ganZhiLabel": "丙午年庚寅月庚戌日"
     },
     {
       "date": "2026-02-06",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "辛亥",
-      "ganZhiLabel": "乙巳年庚寅月辛亥日"
+      "ganZhiLabel": "丙午年庚寅月辛亥日"
     },
     {
       "date": "2026-02-07",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "壬子",
-      "ganZhiLabel": "乙巳年庚寅月壬子日"
+      "ganZhiLabel": "丙午年庚寅月壬子日"
     },
     {
       "date": "2026-02-08",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "癸丑",
-      "ganZhiLabel": "乙巳年庚寅月癸丑日"
+      "ganZhiLabel": "丙午年庚寅月癸丑日"
     },
     {
       "date": "2026-02-09",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "甲寅",
-      "ganZhiLabel": "乙巳年庚寅月甲寅日"
+      "ganZhiLabel": "丙午年庚寅月甲寅日"
     },
     {
       "date": "2026-02-10",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "乙卯",
-      "ganZhiLabel": "乙巳年庚寅月乙卯日"
+      "ganZhiLabel": "丙午年庚寅月乙卯日"
     },
     {
       "date": "2026-02-11",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "丙辰",
-      "ganZhiLabel": "乙巳年庚寅月丙辰日"
+      "ganZhiLabel": "丙午年庚寅月丙辰日"
     },
     {
       "date": "2026-02-12",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "丁巳",
-      "ganZhiLabel": "乙巳年庚寅月丁巳日"
+      "ganZhiLabel": "丙午年庚寅月丁巳日"
     },
     {
       "date": "2026-02-13",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "戊午",
-      "ganZhiLabel": "乙巳年庚寅月戊午日"
+      "ganZhiLabel": "丙午年庚寅月戊午日"
     },
     {
       "date": "2026-02-14",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "己未",
-      "ganZhiLabel": "乙巳年庚寅月己未日"
+      "ganZhiLabel": "丙午年庚寅月己未日"
     },
     {
       "date": "2026-02-15",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "庚申",
-      "ganZhiLabel": "乙巳年庚寅月庚申日"
+      "ganZhiLabel": "丙午年庚寅月庚申日"
     },
     {
       "date": "2026-02-16",
-      "yearGanZhi": "乙巳",
+      "yearGanZhi": "丙午",
       "monthGanZhi": "庚寅",
       "dayGanZhi": "辛酉",
-      "ganZhiLabel": "乙巳年庚寅月辛酉日"
+      "ganZhiLabel": "丙午年庚寅月辛酉日"
     },
     {
       "date": "2026-02-17",
@@ -5358,17 +5358,17 @@
     },
     {
       "date": "2027-02-04",
-      "yearGanZhi": "丙午",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "壬寅",
       "dayGanZhi": "甲寅",
-      "ganZhiLabel": "丙午年壬寅月甲寅日"
+      "ganZhiLabel": "丁未年壬寅月甲寅日"
     },
     {
       "date": "2027-02-05",
-      "yearGanZhi": "丙午",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "壬寅",
       "dayGanZhi": "乙卯",
-      "ganZhiLabel": "丙午年壬寅月乙卯日"
+      "ganZhiLabel": "丁未年壬寅月乙卯日"
     },
     {
       "date": "2027-02-06",
@@ -7850,66 +7850,66 @@
     },
     {
       "date": "2028-01-26",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "庚戌",
-      "ganZhiLabel": "戊申年癸丑月庚戌日"
+      "ganZhiLabel": "丁未年癸丑月庚戌日"
     },
     {
       "date": "2028-01-27",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "辛亥",
-      "ganZhiLabel": "戊申年癸丑月辛亥日"
+      "ganZhiLabel": "丁未年癸丑月辛亥日"
     },
     {
       "date": "2028-01-28",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "壬子",
-      "ganZhiLabel": "戊申年癸丑月壬子日"
+      "ganZhiLabel": "丁未年癸丑月壬子日"
     },
     {
       "date": "2028-01-29",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "癸丑",
-      "ganZhiLabel": "戊申年癸丑月癸丑日"
+      "ganZhiLabel": "丁未年癸丑月癸丑日"
     },
     {
       "date": "2028-01-30",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "甲寅",
-      "ganZhiLabel": "戊申年癸丑月甲寅日"
+      "ganZhiLabel": "丁未年癸丑月甲寅日"
     },
     {
       "date": "2028-01-31",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "乙卯",
-      "ganZhiLabel": "戊申年癸丑月乙卯日"
+      "ganZhiLabel": "丁未年癸丑月乙卯日"
     },
     {
       "date": "2028-02-01",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "丙辰",
-      "ganZhiLabel": "戊申年癸丑月丙辰日"
+      "ganZhiLabel": "丁未年癸丑月丙辰日"
     },
     {
       "date": "2028-02-02",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "丁巳",
-      "ganZhiLabel": "戊申年癸丑月丁巳日"
+      "ganZhiLabel": "丁未年癸丑月丁巳日"
     },
     {
       "date": "2028-02-03",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "丁未",
       "monthGanZhi": "癸丑",
       "dayGanZhi": "戊午",
-      "ganZhiLabel": "戊申年癸丑月戊午日"
+      "ganZhiLabel": "丁未年癸丑月戊午日"
     },
     {
       "date": "2028-02-04",
@@ -10468,73 +10468,73 @@
     },
     {
       "date": "2029-02-03",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "甲子",
-      "ganZhiLabel": "戊申年丙寅月甲子日"
+      "ganZhiLabel": "己酉年丙寅月甲子日"
     },
     {
       "date": "2029-02-04",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "乙丑",
-      "ganZhiLabel": "戊申年丙寅月乙丑日"
+      "ganZhiLabel": "己酉年丙寅月乙丑日"
     },
     {
       "date": "2029-02-05",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "丙寅",
-      "ganZhiLabel": "戊申年丙寅月丙寅日"
+      "ganZhiLabel": "己酉年丙寅月丙寅日"
     },
     {
       "date": "2029-02-06",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "丁卯",
-      "ganZhiLabel": "戊申年丙寅月丁卯日"
+      "ganZhiLabel": "己酉年丙寅月丁卯日"
     },
     {
       "date": "2029-02-07",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "戊辰",
-      "ganZhiLabel": "戊申年丙寅月戊辰日"
+      "ganZhiLabel": "己酉年丙寅月戊辰日"
     },
     {
       "date": "2029-02-08",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "己巳",
-      "ganZhiLabel": "戊申年丙寅月己巳日"
+      "ganZhiLabel": "己酉年丙寅月己巳日"
     },
     {
       "date": "2029-02-09",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "庚午",
-      "ganZhiLabel": "戊申年丙寅月庚午日"
+      "ganZhiLabel": "己酉年丙寅月庚午日"
     },
     {
       "date": "2029-02-10",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "辛未",
-      "ganZhiLabel": "戊申年丙寅月辛未日"
+      "ganZhiLabel": "己酉年丙寅月辛未日"
     },
     {
       "date": "2029-02-11",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "壬申",
-      "ganZhiLabel": "戊申年丙寅月壬申日"
+      "ganZhiLabel": "己酉年丙寅月壬申日"
     },
     {
       "date": "2029-02-12",
-      "yearGanZhi": "戊申",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丙寅",
       "dayGanZhi": "癸酉",
-      "ganZhiLabel": "戊申年丙寅月癸酉日"
+      "ganZhiLabel": "己酉年丙寅月癸酉日"
     },
     {
       "date": "2029-02-13",
@@ -13023,10 +13023,10 @@
     },
     {
       "date": "2030-02-03",
-      "yearGanZhi": "庚戌",
+      "yearGanZhi": "己酉",
       "monthGanZhi": "丁丑",
       "dayGanZhi": "己巳",
-      "ganZhiLabel": "庚戌年丁丑月己巳日"
+      "ganZhiLabel": "己酉年丁丑月己巳日"
     },
     {
       "date": "2030-02-04",

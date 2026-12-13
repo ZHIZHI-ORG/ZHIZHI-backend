@@ -3,23 +3,32 @@
  *
  * 职责：
  *   封装所有与邀请码相关的业务逻辑，包括：
- *     - 验证邀请码是否有效（门禁校验）
- *     - 注册时关联邀请码（消耗次数 + 写入使用记录）
- *
- * 调用关系：
- *   Handler → inviteCodeService → InviteCodeRepository → Supabase DB
- *
- * 为什么要独立一个 Service？
- *   邀请码逻辑在多个场景被复用（check-invite-code 接口 / register 流程 / social-login 流程），
- *   抽成独立 Service 避免重复代码，也便于单独测试和未来修改门禁策略。
+ *     - 验证邀请码是否有效（门禁校验 & 好友邀请每周 2 人上限）
+ *     - 注册时关联邀请码 & 注册后 7 天内补填好友邀请码
+ *     - 本人命盘建档后双边各发放 +30 点永久知之点数
  */
 import { inviteCodeRepository } from '../database/repositories/InviteCodeRepository';
 import { userRepository } from '../database/repositories/UserRepository';
-import { InviteCode, InviteCodeCheckResult, InviteCodeScene } from '../models/InviteCode';
+import {
+  InviteCode,
+  InviteCodeCheckResult,
+  RedeemFriendInviteResult,
+  RedeemedInviteSummary,
+  ReferralRewardStatus,
+} from '../models/InviteCode';
 import { ValidationError } from '../utils/errors';
 
-const FRIEND_INVITE_WEEKLY_LIMIT = 5;
+export const FRIEND_INVITE_WEEKLY_LIMIT = 2;
+export const FRIEND_INVITE_REWARD_POINTS = 30;
+export const FRIEND_INVITE_REDEEM_WINDOW_DAYS = 7;
+
 const HONG_KONG_OFFSET_MS = 8 * 60 * 60 * 1000;
+const REDEEM_WINDOW_MS = FRIEND_INVITE_REDEEM_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+
+export interface InviteQuotaViewerContext {
+  id: string;
+  created_at?: string | null;
+}
 
 export interface InviteQuotaContract {
   code: string;
@@ -31,6 +40,13 @@ export interface InviteQuotaContract {
   period_start: string | null;
   period_end: string | null;
   created_at: string;
+  inviter_reward_points: number;
+  invitee_reward_points: number;
+  total_invited_count?: number;
+  total_earned_points?: number;
+  can_redeem_invite_code?: boolean;
+  redeem_deadline_at?: string | null;
+  redeemed_invite?: RedeemedInviteSummary | null;
 }
 
 function getHongKongWeekWindow(now = new Date()): { start: Date; nextReset: Date } {
@@ -66,9 +82,12 @@ function toDatabaseIso(date: Date): string {
   return date.toISOString();
 }
 
-function getEffectiveMaxUses(inviteCode: InviteCode): number {
+export function getEffectiveMaxUses(inviteCode: InviteCode): number {
   if (inviteCode.created_by) {
-    return inviteCode.max_uses === -1 ? FRIEND_INVITE_WEEKLY_LIMIT : inviteCode.max_uses;
+    if (inviteCode.max_uses === -1 || inviteCode.max_uses <= 0) {
+      return FRIEND_INVITE_WEEKLY_LIMIT;
+    }
+    return Math.min(inviteCode.max_uses, FRIEND_INVITE_WEEKLY_LIMIT);
   }
   return inviteCode.max_uses;
 }
@@ -82,13 +101,48 @@ async function getEffectiveUsedCount(inviteCode: InviteCode): Promise<number> {
   return inviteCodeRepository.countUsagesByCodeSince(inviteCode.id, start.toISOString());
 }
 
-export async function buildInviteQuotaContract(inviteCode: InviteCode): Promise<InviteQuotaContract> {
+async function resolveViewerRedemptionSummary(userId: string): Promise<RedeemedInviteSummary | null> {
+  const usage = await inviteCodeRepository.findUsageByUser(userId);
+  if (!usage) {
+    return null;
+  }
+
+  const sourceCode = await inviteCodeRepository.findById(usage.invite_code_id);
+  const inviterUserId = usage.inviter_user_id ?? sourceCode?.created_by ?? null;
+  let inviterDisplayName: string | null = null;
+  if (inviterUserId) {
+    const inviterUsers = await userRepository.findByIds([inviterUserId]);
+    const inviter = inviterUsers[0];
+    inviterDisplayName = inviter?.display_name ?? null;
+  }
+
+  const rewardStatus: ReferralRewardStatus = usage.reward_status
+    ?? (inviterUserId ? 'not_applicable' : 'not_applicable');
+  const rewardPoints = typeof usage.invitee_reward_points === 'number'
+    ? usage.invitee_reward_points
+    : 0;
+
+  return {
+    invite_code: sourceCode?.code ?? '',
+    inviter_user_id: inviterUserId,
+    inviter_display_name: inviterDisplayName,
+    reward_status: rewardStatus,
+    reward_points: rewardPoints,
+    redeemed_at: usage.used_at,
+  };
+}
+
+export async function buildInviteQuotaContract(
+  inviteCode: InviteCode,
+  viewer?: InviteQuotaViewerContext,
+  now = new Date(),
+): Promise<InviteQuotaContract> {
   const maxUses = getEffectiveMaxUses(inviteCode);
   const usedCount = await getEffectiveUsedCount(inviteCode);
   const isUnlimited = maxUses === -1;
-  const { nextReset } = getHongKongWeekWindow();
+  const { nextReset } = getHongKongWeekWindow(now);
 
-  return {
+  const base: InviteQuotaContract = {
     code: inviteCode.code,
     used_count: usedCount,
     max_uses: maxUses,
@@ -98,44 +152,62 @@ export async function buildInviteQuotaContract(inviteCode: InviteCode): Promise<
     period_start: inviteCode.period_start,
     period_end: inviteCode.period_end,
     created_at: inviteCode.created_at,
+    inviter_reward_points: FRIEND_INVITE_REWARD_POINTS,
+    invitee_reward_points: FRIEND_INVITE_REWARD_POINTS,
+  };
+
+  if (!viewer) {
+    return base;
+  }
+
+  const [invitations, redeemedInvite] = await Promise.all([
+    getUserInvitations(viewer.id),
+    resolveViewerRedemptionSummary(viewer.id),
+  ]);
+
+  const inviterEarnedPoints = invitations.reduce(
+    (sum, item) => sum + (item.reward_status === 'granted' ? item.inviter_reward_points : 0),
+    0,
+  );
+  const inviteeEarnedPoints = redeemedInvite?.reward_status === 'granted'
+    ? redeemedInvite.reward_points
+    : 0;
+
+  const createdAtMs = viewer.created_at ? Date.parse(viewer.created_at) : NaN;
+  const deadlineMs = Number.isFinite(createdAtMs) ? createdAtMs + REDEEM_WINDOW_MS : NaN;
+  const withinWindow = Number.isFinite(deadlineMs) && now.getTime() <= deadlineMs;
+  const canRedeem = !redeemedInvite && withinWindow;
+
+  return {
+    ...base,
+    total_invited_count: invitations.length,
+    total_earned_points: inviterEarnedPoints + inviteeEarnedPoints,
+    can_redeem_invite_code: canRedeem,
+    redeem_deadline_at: !redeemedInvite && Number.isFinite(deadlineMs)
+      ? new Date(deadlineMs).toISOString()
+      : null,
+    redeemed_invite: redeemedInvite,
   };
 }
 
 /**
- * 校验邀请码是否有效
- *
- * 有效性判断规则（全部满足才算有效）：
- *   1. 码存在于数据库中
- *   2. is_active = true（未被手动禁用）
- *   3. 未过期（expires_at IS NULL 或 > 当前时间）
- *   4. 未超出最大使用次数（max_uses = -1 则无限制）
- *
- * 注意：此函数只做"只读校验"，不消耗使用次数。
- *       消耗次数的逻辑在 consumeInviteCode() 中。
- *
- * @param code - 用户输入的邀请码字符串
- * @returns InviteCodeCheckResult - { valid, message }
+ * 校验邀请码是否有效（只读校验，不消耗使用次数）
  */
 export async function checkInviteCode(code: string): Promise<InviteCodeCheckResult> {
-  // 基础格式校验：空码直接拒绝，不查数据库
   if (!code || code.trim().length === 0) {
     return { valid: false, message: '邀请码不能为空' };
   }
 
-  // 查询数据库
   const inviteCode = await inviteCodeRepository.findByCode(code.trim());
 
-  // 码不存在
   if (!inviteCode) {
     return { valid: false, message: '邀请码无效或已失效' };
   }
 
-  // 已被手动禁用
   if (!inviteCode.is_active) {
     return { valid: false, message: '邀请码已失效' };
   }
 
-  // 已过期（expires_at 不为 null 且已过当前时间）
   if (inviteCode.expires_at && new Date(inviteCode.expires_at) < new Date()) {
     return { valid: false, message: '邀请码已过期' };
   }
@@ -143,22 +215,25 @@ export async function checkInviteCode(code: string): Promise<InviteCodeCheckResu
   const maxUses = getEffectiveMaxUses(inviteCode);
   const usedCount = await getEffectiveUsedCount(inviteCode);
 
-  // 超出使用次数（max_uses = -1 表示无限制，跳过此检查）
   if (maxUses !== -1 && usedCount >= maxUses) {
-    return { valid: false, message: '邀请码已被使用完毕' };
+    return {
+      valid: false,
+      message: inviteCode.created_by
+        ? `该好友本周邀请名额（${FRIEND_INVITE_WEEKLY_LIMIT} 位）已满`
+        : '邀请码已被使用完毕',
+    };
   }
 
-  // 所有检查通过
-  return { valid: true, message: '欢迎加入知之' };
+  return {
+    valid: true,
+    message: inviteCode.created_by
+      ? `邀请码有效，完成建档后双方各得 ${FRIEND_INVITE_REWARD_POINTS} 筹`
+      : '欢迎加入知之',
+  };
 }
 
 /**
- * 获取邀请码实体（用于注册流程中的关联）
- * 如果码无效则抛出 ValidationError，直接被 formatError 捕获并返回 400
- *
- * @param code - 邀请码字符串
- * @returns InviteCode - 有效的邀请码实体
- * @throws ValidationError - 如果码无效
+ * 获取有效邀请码实体（用于注册流程关联）
  */
 export async function getValidInviteCode(code: string): Promise<InviteCode> {
   const result = await checkInviteCode(code);
@@ -166,42 +241,18 @@ export async function getValidInviteCode(code: string): Promise<InviteCode> {
     throw new ValidationError(result.message);
   }
 
-  // 此时一定能查到（checkInviteCode 内部已验证）
   const inviteCode = await inviteCodeRepository.findByCode(code.trim());
   return inviteCode!;
 }
 
 /**
- * 消耗邀请码：写入使用记录 + 自增使用次数
- *
- * 调用时机：用户注册成功后立即调用（在同一个事务语义内）。
- * 注意：Supabase JS 客户端不支持真正的数据库事务，
- *       因此先写使用记录，再自增次数；如果自增失败，记录依然有效（可接受的最终一致性）。
- *
- * @param inviteCode  - 通过 getValidInviteCode 获取的有效码实体
- * @param newUserId   - 刚注册成功的用户 ID
- */
-export async function consumeInviteCode(inviteCode: InviteCode, newUserId: string): Promise<void> {
-  // Step 1：写入邀请使用记录（记录"谁用了哪张码"）
-  await inviteCodeRepository.createUsage(inviteCode.id, newUserId);
-
-  // Step 2：自增使用次数（max_uses=-1 时也执行，便于统计，但不影响有效性判断）
-  await inviteCodeRepository.incrementUsedCount(inviteCode.id);
-}
-
-/**
- * 获取用户专属邀请码
- * 如果用户已有邀请码则直接返回，没有则自动生成一个。
- *
- * @param userId - 用户 ID
- * @returns InviteCode
+ * 获取用户当周专属邀请码（不存在则按香港自然周自动创建，上限每周 2 位）
  */
 export async function getUserInviteCode(userId: string): Promise<InviteCode> {
   const { start, nextReset } = getHongKongWeekWindow();
   const periodStart = toDatabaseIso(start);
   const periodEnd = toDatabaseIso(nextReset);
 
-  // 每个用户每个自然周只保留一个当前有效邀请码。旧周期码通过 expires_at 自动失效。
   const existing = await inviteCodeRepository.findByCreatorAndPeriod(userId, periodStart);
   if (existing) {
     return existing;
@@ -210,8 +261,6 @@ export async function getUserInviteCode(userId: string): Promise<InviteCode> {
   try {
     return await inviteCodeRepository.createForUser(userId, periodStart, periodEnd);
   } catch (error) {
-    // 并发打开邀请页时，数据库唯一索引会保证同一用户同一周期只有一个有效码。
-    // 如果另一个请求已经创建成功，当前请求重读即可，避免前端看到偶发失败。
     const raced = await inviteCodeRepository.findByCreatorAndPeriod(userId, periodStart);
     if (raced) {
       return raced;
@@ -221,26 +270,54 @@ export async function getUserInviteCode(userId: string): Promise<InviteCode> {
 }
 
 /**
+ * 注册后 7 天内补填好友邀请码（若已完成本人八字建档则即时发放双方 +30 点）
+ */
+export async function redeemFriendInviteCode(
+  userId: string,
+  rawCode: unknown,
+): Promise<RedeemFriendInviteResult> {
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (!code) {
+    throw new ValidationError('请输入好友邀请码');
+  }
+
+  const rpcResult = await inviteCodeRepository.redeemFriendInviteCode(userId, code);
+  const message = rpcResult.reward_status === 'granted'
+    ? `邀请码绑定成功，双方各获 ${rpcResult.invitee_reward_points} 知之筹`
+    : `邀请码已绑定，完成首次本人命盘建档后双方各获 ${rpcResult.invitee_reward_points} 知之筹`;
+
+  return {
+    ...rpcResult,
+    message,
+  };
+}
+
+/**
+ * 本人八字档案创建成功后触发邀请奖励结算（数据库触发器幂等双保险）
+ */
+export async function settleReferralRewardOnOwnerProfileCreated(userId: string): Promise<void> {
+  await inviteCodeRepository.settleReferralRewardForInvitee(userId);
+}
+
+/**
  * 获取用户的邀请记录列表
- * 即通过用户邀请码注册进来的好友信息。
- *
- * @param userId - 用户 ID
- * @returns InvitationRecord[]
  */
 export async function getUserInvitations(userId: string): Promise<InvitationRecord[]> {
-  // 获取用户的所有邀请码
   const codes = await inviteCodeRepository.findByCreator(userId);
   if (codes.length === 0) {
     return [];
   }
 
-  // 汇总所有码的使用记录
   const allUsages: InvitationRecord[] = [];
   const invitedUserIds = new Set<string>();
   for (const code of codes) {
     const usages = await inviteCodeRepository.findUsagesByCode(code.id);
     for (const usage of usages) {
       invitedUserIds.add(usage.used_by_user_id);
+      const rewardStatus: ReferralRewardStatus = usage.reward_status ?? 'not_applicable';
+      const inviterRewardPoints = typeof usage.inviter_reward_points === 'number'
+        ? usage.inviter_reward_points
+        : (rewardStatus === 'granted' || rewardStatus === 'pending_profile' ? FRIEND_INVITE_REWARD_POINTS : 0);
       allUsages.push({
         id: usage.id,
         invite_code: code.code,
@@ -250,6 +327,9 @@ export async function getUserInvitations(userId: string): Promise<InvitationReco
         created_at: usage.used_at,
         email: null,
         display_name: null,
+        reward_status: rewardStatus,
+        inviter_reward_points: inviterRewardPoints,
+        reward_granted_at: usage.reward_granted_at ?? null,
       });
     }
   }
@@ -264,21 +344,20 @@ export async function getUserInvitations(userId: string): Promise<InvitationReco
     }
   }
 
-  // 按邀请时间倒序排列
   allUsages.sort((a, b) => new Date(b.invited_at).getTime() - new Date(a.invited_at).getTime());
   return allUsages;
 }
 
-/**
- * 邀请记录（返回给前端的格式）
- */
 export interface InvitationRecord {
   id: string;
-  invite_code: string;    // 使用的邀请码
-  inviter_user_id: string; // 邀请人用户 ID
-  invited_user_id: string; // 被邀请用户的 ID
-  invited_at: string;     // 邀请时间
-  created_at: string;     // 前端列表兼容字段，同 invited_at
+  invite_code: string;
+  inviter_user_id: string;
+  invited_user_id: string;
+  invited_at: string;
+  created_at: string;
   email: string | null;
   display_name: string | null;
+  reward_status: ReferralRewardStatus;
+  inviter_reward_points: number;
+  reward_granted_at: string | null;
 }
