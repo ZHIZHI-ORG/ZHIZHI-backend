@@ -73,6 +73,14 @@ SELECT id,repeat(key,64),'10000000-0000-4000-8000-000000000001','20000000-0000-4
  'insight_card_content_v2','insight_large_detail_prompt_v6','insight_card_detail_output_v2','lease-fixture'
 FROM (VALUES ('40000000-0000-4000-8000-000000000001'::uuid,'a','generating'),
  ('40000000-0000-4000-8000-000000000002'::uuid,'b','retry_wait')) fixtures(id,key,status);
+-- V2 grants two large details per seven days. Consume one before racing for the last.
+INSERT INTO insight_card_details(generation_key,user_id,profile_id,source_type,source_batch_id,source_item_id,
+ quota_day,source_item_snapshot_json,selected_fact_snapshot_json,grounding_context_snapshot_json,fact_refs_json,
+ status,detail_json,generation_metrics_json,ready_at,contract_version,prompt_version,output_schema_version,model_id)
+SELECT repeat('c',64),user_id,profile_id,source_type,source_batch_id,'already-read',
+ quota_day,source_item_snapshot_json,selected_fact_snapshot_json,grounding_context_snapshot_json,fact_refs_json,
+ 'ready','{"body":"already read"}','{}',clock_timestamp(),contract_version,prompt_version,output_schema_version,model_id
+FROM insight_card_details WHERE generation_key=repeat('a',64);
 CREATE FUNCTION lease_commit_competing_claim() RETURNS text LANGUAGE plpgsql AS $$
 DECLARE outcome text; BEGIN
  SELECT claim_outcome INTO outcome FROM claim_insight_card_detail(
@@ -114,6 +122,6 @@ if [[ "$(head -1 "$pg_smoke_root/finalize-result")" != 't' ]]; then echo "initia
 access_result="$("${pg_smoke_psql[@]}" -Atq -c "SELECT get_content_access('10000000-0000-4000-8000-000000000001')->'large';")"
 echo "lease-boundary competing claim=$competing_result access=$access_result"
 if [[ "$competing_result" != 'quota' ]]; then echo "FAIL: lease expiration released an uncommitted successful allowance" >&2; exit 1; fi
-invariant="$("${pg_smoke_psql[@]}" -Atq -c "SELECT get_content_access('10000000-0000-4000-8000-000000000001')#>>'{large,used}'='1' AND get_content_access('10000000-0000-4000-8000-000000000001')#>>'{large,reserved}'='0';")"
+invariant="$("${pg_smoke_psql[@]}" -Atq -c "SELECT get_content_access('10000000-0000-4000-8000-000000000001')#>>'{large,used}'='2' AND get_content_access('10000000-0000-4000-8000-000000000001')#>>'{large,reserved}'='0';")"
 if [[ "$invariant" != 't' ]]; then echo "FAIL: used/reserved invariant" >&2; exit 1; fi
-echo 'PG32 lease boundary delayed-COMMIT race passed: READY commit and new admission are serialized'
+echo 'V2 lease boundary delayed-COMMIT race passed: READY commit and new admission are serialized'

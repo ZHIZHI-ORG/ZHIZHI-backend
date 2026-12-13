@@ -46,14 +46,15 @@ async function main() {
     const enByQuery = await invoke(handler, `${path}?locale=en`, 'GET');
     assert.equal(enByQuery.status, 200);
     assert.match(String(enByQuery.body), /<html lang="en">/);
-    assert.match(String(enByQuery.body), /ZhiZhi/);
+    assert.match(String(enByQuery.body), /ZhiZhi/i);
     assert.doesNotMatch(String(enByQuery.body), /知之/);
     if (path.endsWith('/privacy')) {
       assert.match(String(enByQuery.body), /OpenRouter/);
       assert.match(String(enByQuery.body), /Google Gemini/);
     } else {
       assert.match(String(enByQuery.body), /Restore Purchases/);
-      assert.match(String(enByQuery.body), /10:30 Beijing Time/);
+      assert.match(String(enByQuery.body), /2 full-length Featured Cards and 3 Close-Read Cards per rolling 7-day window/);
+      assert.match(String(enByQuery.body), /60 Featured Card unlocks, 12 card follow-ups, and 80 Close-Read unlocks per rolling 30-day window/);
     }
 
     const enByHeader = await invoke(handler, path, 'GET', {

@@ -211,7 +211,9 @@ async function main(): Promise<void> {
     assert.deepEqual(redeemedArgs, { userId: 'invitee-1', code: 'ZZABC123' });
     assert.equal(res.reward_status, 'granted');
     assert.equal(res.available_balance, 30);
-    assert.match(res.message, /30 点/);
+    assert.equal(res.inviter_reward_points, 30);
+    assert.equal(res.invitee_reward_points, 30);
+    assert.match(res.message, /双方各获 30 知之筹/);
   });
 
   await run('invitation list keeps inviter trace and enriches reward status fields', async () => {
